@@ -322,6 +322,9 @@ export async function updateAppointment(
   }
 
   const isCanceling = input.status === "CANCELED" && existing.status !== "CANCELED";
+  const recalculatedPriceCents = newServicesList
+    ? newServicesList.reduce((sum, service) => sum + service.priceCents, 0)
+    : undefined;
 
   const row = await repository.updateAppointmentRow(
     id,
@@ -331,7 +334,11 @@ export async function updateAppointment(
       ...(input.professionalId !== undefined && { professionalId: input.professionalId }),
       ...(input.startAt !== undefined && { startAt }),
       endAt,
-      ...(input.priceCents !== undefined && { priceCents: input.priceCents }),
+      ...(input.priceCents !== undefined
+        ? { priceCents: input.priceCents }
+        : recalculatedPriceCents !== undefined
+          ? { priceCents: recalculatedPriceCents }
+          : {}),
       ...(input.status !== null && input.status !== undefined && { status: input.status }),
       ...(input.notes !== undefined && { notes: input.notes }),
       ...(isCanceling && { canceledAt: new Date(), cancelReason: input.cancelReason ?? null }),

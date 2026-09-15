@@ -2,14 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import {
-  CalendarClock,
-  ExternalLink,
-  MessageCircle,
-  Trash2,
-  TriangleAlert,
-  X,
-} from "lucide-react";
+import { CalendarClock, ExternalLink, MessageCircle, Trash2, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError } from "@/core/api/client";
 import { studio } from "@/core/config/studio";
@@ -35,7 +28,11 @@ import {
   useUpdateAppointment,
 } from "../agenda.api";
 import { buildReminderMessage } from "../agenda.messages";
-import { selectableStatuses, statusStyles } from "../agenda.presentation";
+import {
+  defaultAppointmentPriceCents,
+  selectableStatuses,
+  statusStyles,
+} from "../agenda.presentation";
 import type { AppointmentDto } from "../agenda.dto";
 import type { AppointmentStatus } from "../appointment.schema";
 
@@ -99,9 +96,7 @@ export function AppointmentDialog({
   );
   const [date, setDate] = useState(toDateInputValue(initialStart));
   const [time, setTime] = useState(toTimeInputValue(initialStart));
-  const [priceOverride, setPriceOverride] = useState<string | null>(
-    appointment ? centsToInput(appointment.priceCents) : null,
-  );
+  const [priceOverride, setPriceOverride] = useState<string | null>(null);
   const [status, setStatus] = useState<AppointmentStatus>(appointment?.status ?? "SCHEDULED");
   const [notes, setNotes] = useState(appointment?.notes ?? "");
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
@@ -128,9 +123,18 @@ export function AppointmentDialog({
   // studio só existe uma, e não faz sentido obrigar a escolha.
   const effectiveProfessionalId = professionalId || (professionals[0]?.id ?? "");
 
-  // O preço acompanha a soma dos procedimentos até alguém digitar outro valor.
+  // Preserva um desconto já combinado enquanto a composição não muda. Se os
+  // procedimentos mudarem, acompanha a nova soma até alguém editar o valor.
+  const defaultPriceCents = appointment
+    ? defaultAppointmentPriceCents({
+        initialServiceIds,
+        selectedServiceIds,
+        savedPriceCents: appointment.priceCents,
+        servicesTotalCents: totalDefaultPriceCents,
+      })
+    : totalDefaultPriceCents;
   const price =
-    priceOverride ?? (selectedServices.length > 0 ? centsToInput(totalDefaultPriceCents) : "");
+    priceOverride ?? (selectedServices.length > 0 ? centsToInput(defaultPriceCents) : "");
 
   const previewEnd = useMemo(() => {
     if (!date || !time || totalDurationMin <= 0) return null;
@@ -264,7 +268,7 @@ export function AppointmentDialog({
           {conflictMessage && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-(--radius-field) border border-danger/25 bg-danger-soft px-3 py-2.5 text-sm text-danger"
+              className="border-danger/25 bg-danger-soft text-danger flex items-start gap-2 rounded-(--radius-field) border px-3 py-2.5 text-sm"
             >
               <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
               <div>
@@ -285,7 +289,7 @@ export function AppointmentDialog({
                   onChange={(event) => setClientSearch(event.target.value)}
                   placeholder="Buscar cliente pelo nome…"
                   aria-label="Buscar cliente"
-                  className="mb-2 w-full rounded-(--radius-field) border border-line-strong bg-surface px-3 py-2 text-[16px] leading-tight sm:text-sm"
+                  className="border-line-strong bg-surface mb-2 w-full rounded-(--radius-field) border px-3 py-2 text-[16px] leading-tight sm:text-sm"
                 />
                 <Select value={clientId} onChange={(event) => setClientId(event.target.value)}>
                   <option value="">Selecione a cliente</option>
@@ -313,7 +317,7 @@ export function AppointmentDialog({
                 {selectedServices.map((service, index) => (
                   <div
                     key={`${service.id}-${index}`}
-                    className="flex items-center justify-between rounded-(--radius-field) border border-line bg-surface-muted px-3 py-2 text-sm transition-colors hover:border-line-strong"
+                    className="border-line bg-surface-muted hover:border-line-strong flex items-center justify-between rounded-(--radius-field) border px-3 py-2 text-sm transition-colors"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <span
@@ -321,15 +325,15 @@ export function AppointmentDialog({
                         style={{ backgroundColor: service.color }}
                         aria-hidden
                       />
-                      <span className="truncate font-medium text-ink-900">{service.name}</span>
-                      <span className="shrink-0 text-xs tabular-nums text-ink-600">
+                      <span className="text-ink-900 truncate font-medium">{service.name}</span>
+                      <span className="text-ink-600 shrink-0 text-xs tabular-nums">
                         {formatDuration(service.durationMin)} · {formatCents(service.priceCents)}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleRemoveService(index)}
-                      className="ml-2 shrink-0 rounded p-1 text-ink-400 transition-colors hover:bg-danger-soft hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
+                      className="text-ink-400 hover:bg-danger-soft hover:text-danger focus-visible:ring-danger ml-2 shrink-0 rounded p-1 transition-colors focus-visible:ring-2 focus-visible:outline-none"
                       title="Remover procedimento"
                       aria-label={`Remover ${service.name}`}
                     >
@@ -392,15 +396,19 @@ export function AppointmentDialog({
           </div>
 
           {previewEnd && selectedServices.length > 0 && (
-            <div className="flex flex-col gap-1 rounded-(--radius-field) border border-gold-200/80 bg-gold-50 px-3 py-2.5 text-sm text-gold-900">
-              <p className="flex items-center gap-1.5 font-medium text-gold-900">
-                <CalendarClock className="size-4 shrink-0 text-gold-700" aria-hidden />
+            <div className="border-gold-200/80 bg-gold-50 text-gold-900 flex flex-col gap-1 rounded-(--radius-field) border px-3 py-2.5 text-sm">
+              <p className="text-gold-900 flex items-center gap-1.5 font-medium">
+                <CalendarClock className="text-gold-700 size-4 shrink-0" aria-hidden />
                 Termina às {toTimeInputValue(previewEnd)} · Duração total:{" "}
                 {formatDuration(totalDurationMin)}
               </p>
               {selectedServices.length > 1 && (
-                <p className="pl-5.5 text-xs text-gold-800/85">
-                  ({selectedServices.map((s) => `${s.name}: ${formatDuration(s.durationMin)}`).join(" · ")})
+                <p className="text-gold-800/85 pl-5.5 text-xs">
+                  (
+                  {selectedServices
+                    .map((s) => `${s.name}: ${formatDuration(s.durationMin)}`)
+                    .join(" · ")}
+                  )
                 </p>
               )}
             </div>
@@ -447,16 +455,14 @@ export function AppointmentDialog({
           </Field>
 
           {isEditing && appointment && (
-            <div className="flex flex-col gap-3 border-t border-line pt-4">
+            <div className="border-line flex flex-col gap-3 border-t pt-4">
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="button" variant="secondary" size="sm" onClick={handleSendReminder}>
                   <MessageCircle className="size-4" aria-hidden />
                   {appointment.reminderSentAt ? "Enviar de novo" : "Confirmar por WhatsApp"}
                 </Button>
 
-                {appointment.reminderSentAt && (
-                  <Badge tone="success">Lembrete já enviado</Badge>
-                )}
+                {appointment.reminderSentAt && <Badge tone="success">Lembrete já enviado</Badge>}
 
                 <Button asChild variant="ghost" size="sm">
                   <Link href={`/clientes/${appointment.client.id}`}>
@@ -485,4 +491,3 @@ export function AppointmentDialog({
     </Dialog>
   );
 }
-

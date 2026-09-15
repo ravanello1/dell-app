@@ -69,6 +69,23 @@ export function occupiesSlot(appointment: AppointmentDto): boolean {
 }
 
 /**
+ * Mantém um valor negociado enquanto a composição do atendimento não muda.
+ * Ao adicionar, remover ou reordenar procedimentos, volta para a soma atual.
+ */
+export function defaultAppointmentPriceCents(params: {
+  initialServiceIds: string[];
+  selectedServiceIds: string[];
+  savedPriceCents: number;
+  servicesTotalCents: number;
+}): number {
+  const sameSelection =
+    params.initialServiceIds.length === params.selectedServiceIds.length &&
+    params.initialServiceIds.every((id, index) => id === params.selectedServiceIds[index]);
+
+  return sameSelection ? params.savedPriceCents : params.servicesTotalCents;
+}
+
+/**
  * Distribui atendimentos que se sobrepõem em colunas lado a lado.
  *
  * A regra de conflito impede sobreposição entre atendimentos ativos da mesma

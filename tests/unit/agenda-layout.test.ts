@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutOverlaps } from "@/modules/agenda/agenda.presentation";
+import { defaultAppointmentPriceCents, layoutOverlaps } from "@/modules/agenda/agenda.presentation";
 
 /**
  * Distribuição de cards sobrepostos na grade do calendário.
@@ -50,5 +50,29 @@ describe("layout de sobreposição", () => {
 
   it("aguenta lista vazia", () => {
     expect(layoutOverlaps([])).toEqual([]);
+  });
+});
+
+describe("preço na edição do atendimento", () => {
+  it("preserva um preço negociado enquanto os procedimentos não mudam", () => {
+    expect(
+      defaultAppointmentPriceCents({
+        initialServiceIds: ["cilios", "sobrancelha"],
+        selectedServiceIds: ["cilios", "sobrancelha"],
+        savedPriceCents: 20000,
+        servicesTotalCents: 23000,
+      }),
+    ).toBe(20000);
+  });
+
+  it("usa a nova soma quando os procedimentos mudam", () => {
+    expect(
+      defaultAppointmentPriceCents({
+        initialServiceIds: ["cilios"],
+        selectedServiceIds: ["cilios", "sobrancelha"],
+        savedPriceCents: 18000,
+        servicesTotalCents: 23000,
+      }),
+    ).toBe(23000);
   });
 });

@@ -9,8 +9,17 @@ import {
   type AppointmentStatus,
   type NewAppointmentRow,
 } from "./appointment.schema";
-import { professionals, type NewProfessionalRow, type ProfessionalRow } from "./professional.schema";
-import { services, type NewServiceRow, type ServiceCategory, type ServiceRow } from "./service.schema";
+import {
+  professionals,
+  type NewProfessionalRow,
+  type ProfessionalRow,
+} from "./professional.schema";
+import {
+  services,
+  type NewServiceRow,
+  type ServiceCategory,
+  type ServiceRow,
+} from "./service.schema";
 
 /** Único ponto do módulo de agenda com acesso ao banco. */
 
@@ -155,34 +164,29 @@ export async function findServicesForAppointments(
 ): Promise<Map<string, AppointmentServiceItemRow[]>> {
   if (appointmentIds.length === 0) return new Map();
 
-  try {
-    const rows = await db
-      .select({
-        appointmentId: appointmentServices.appointmentId,
-        serviceId: services.id,
-        serviceName: services.name,
-        serviceDuration: appointmentServices.durationMin,
-        servicePriceCents: appointmentServices.priceCents,
-        serviceColor: services.color,
-        serviceCategory: services.category,
-        sortOrder: appointmentServices.sortOrder,
-      })
-      .from(appointmentServices)
-      .innerJoin(services, eq(appointmentServices.serviceId, services.id))
-      .where(inArray(appointmentServices.appointmentId, appointmentIds))
-      .orderBy(asc(appointmentServices.sortOrder), asc(appointmentServices.createdAt));
+  const rows = await db
+    .select({
+      appointmentId: appointmentServices.appointmentId,
+      serviceId: services.id,
+      serviceName: services.name,
+      serviceDuration: appointmentServices.durationMin,
+      servicePriceCents: appointmentServices.priceCents,
+      serviceColor: services.color,
+      serviceCategory: services.category,
+      sortOrder: appointmentServices.sortOrder,
+    })
+    .from(appointmentServices)
+    .innerJoin(services, eq(appointmentServices.serviceId, services.id))
+    .where(inArray(appointmentServices.appointmentId, appointmentIds))
+    .orderBy(asc(appointmentServices.sortOrder), asc(appointmentServices.createdAt));
 
-    const map = new Map<string, AppointmentServiceItemRow[]>();
-    for (const row of rows) {
-      const list = map.get(row.appointmentId) ?? [];
-      list.push(row);
-      map.set(row.appointmentId, list);
-    }
-    return map;
-  } catch {
-    // Caso a tabela appointment_services ainda não tenha sido migrada no banco remoto
-    return new Map();
+  const map = new Map<string, AppointmentServiceItemRow[]>();
+  for (const row of rows) {
+    const list = map.get(row.appointmentId) ?? [];
+    list.push(row);
+    map.set(row.appointmentId, list);
   }
+  return map;
 }
 
 async function attachServices(rows: AppointmentBaseRow[]): Promise<AppointmentJoinedRow[]> {
@@ -326,12 +330,12 @@ export async function insertAppointment(
   values: NewAppointmentRow,
   serviceItems: ServiceItemInsert[] = [],
 ): Promise<AppointmentRow> {
-  const [row] = await db.insert(appointments).values(values).returning();
-  if (!row) throw new Error("Falha ao inserir agendamento.");
+  return db.transaction(async (tx) => {
+    const [row] = await tx.insert(appointments).values(values).returning();
+    if (!row) throw new Error("Falha ao inserir agendamento.");
 
-  if (serviceItems.length > 0) {
-    try {
-      await db.insert(appointmentServices).values(
+    if (serviceItems.length > 0) {
+      await tx.insert(appointmentServices).values(
         serviceItems.map((item, index) => ({
           appointmentId: row.id,
           serviceId: item.serviceId,
@@ -340,12 +344,10 @@ export async function insertAppointment(
           sortOrder: item.sortOrder ?? index,
         })),
       );
-    } catch {
-      // Ignora se tabela appointment_services ainda não estiver criada
     }
-  }
 
-  return row;
+    return row;
+  });
 }
 
 export async function updateAppointmentRow(
@@ -353,14 +355,18 @@ export async function updateAppointmentRow(
   values: Partial<NewAppointmentRow>,
   serviceItems?: ServiceItemInsert[],
 ): Promise<AppointmentRow | undefined> {
-  const [row] = await db.update(appointments).set(values).where(eq(appointments.id, id)).returning();
-  if (!row) return undefined;
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(appointments)
+      .set(values)
+      .where(eq(appointments.id, id))
+      .returning();
+    if (!row) return undefined;
 
-  if (serviceItems !== undefined) {
-    try {
-      await db.delete(appointmentServices).where(eq(appointmentServices.appointmentId, id));
+    if (serviceItems !== undefined) {
+      await tx.delete(appointmentServices).where(eq(appointmentServices.appointmentId, id));
       if (serviceItems.length > 0) {
-        await db.insert(appointmentServices).values(
+        await tx.insert(appointmentServices).values(
           serviceItems.map((item, index) => ({
             appointmentId: id,
             serviceId: item.serviceId,
@@ -370,12 +376,10 @@ export async function updateAppointmentRow(
           })),
         );
       }
-    } catch {
-      // Ignora se tabela appointment_services ainda não estiver criada
     }
-  }
 
-  return row;
+    return row;
+  });
 }
 
 export async function deleteAppointment(id: string): Promise<boolean> {

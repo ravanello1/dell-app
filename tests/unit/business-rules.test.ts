@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SessionUser } from "@/core/auth/session";
@@ -38,6 +37,7 @@ type Modules = {
   auth: typeof import("@/modules/auth/auth.service");
   anamnese: typeof import("@/modules/anamnese/anamnese.service");
   marketing: typeof import("@/modules/marketing/marketing.service");
+  agendaRepository: typeof import("@/modules/agenda/agenda.repository");
   eq: typeof import("drizzle-orm").eq;
 };
 
@@ -51,11 +51,6 @@ beforeAll(async () => {
     const path = `${TEST_DB}${suffix}`;
     if (existsSync(path)) rmSync(path);
   }
-  execSync("npx tsx scripts/migrate.ts", {
-    stdio: "pipe",
-    env: { ...process.env, DATABASE_URL: `file:${TEST_DB}` },
-  });
-
   m = {
     db: (await import("@/core/db")).db,
     schema: await import("@/core/db/schema"),
@@ -69,8 +64,12 @@ beforeAll(async () => {
     auth: await import("@/modules/auth/auth.service"),
     anamnese: await import("@/modules/anamnese/anamnese.service"),
     marketing: await import("@/modules/marketing/marketing.service"),
+    agendaRepository: await import("@/modules/agenda/agenda.repository"),
     eq: (await import("drizzle-orm")).eq,
   };
+
+  const { migrate } = await import("drizzle-orm/libsql/migrator");
+  await migrate(m.db, { migrationsFolder: "./drizzle" });
 
   await m.db.insert(m.schema.users).values({
     id: owner.id,
@@ -176,6 +175,38 @@ describe("agenda: uma profissional não fica em dois lugares ao mesmo tempo", ()
     expect(nextApp.startAt).toBe(at("07:30"));
   });
 
+  it("salva múltiplos procedimentos ao editar e recalcula duração e preço", async () => {
+    const original = await marcar(at("02:00"));
+
+    const updated = await m.agenda.updateAppointment(
+      original.id,
+      m.agendaDto.updateAppointmentSchema.parse({
+        serviceIds: [serviceId, serviceSobrancelhaId],
+      }),
+    );
+
+    expect(updated.services.map((service) => service.id)).toEqual([
+      serviceId,
+      serviceSobrancelhaId,
+    ]);
+    expect(updated.endAt).toBe(at("04:30"));
+    expect(updated.priceCents).toBe(23000);
+  });
+
+  it("não altera parcialmente o atendimento se falhar ao substituir os procedimentos", async () => {
+    const original = await marcar(at("08:00"));
+
+    await expect(
+      m.agendaRepository.updateAppointmentRow(original.id, { notes: "não pode persistir" }, [
+        { serviceId: "servico-inexistente", durationMin: 30, priceCents: 5000 },
+      ]),
+    ).rejects.toThrow();
+
+    const unchanged = await m.agenda.getAppointment(original.id);
+    expect(unchanged.notes).toBeNull();
+    expect(unchanged.services.map((service) => service.id)).toEqual([serviceId]);
+  });
+
   it("recusa horário que cai dentro de outro atendimento", async () => {
     await expect(marcar(at("13:00"))).rejects.toThrow();
 
@@ -209,7 +240,9 @@ describe("agenda: uma profissional não fica em dois lugares ao mesmo tempo", ()
     expect(reused.id).not.toBe(original.id);
 
     // Reativar também precisa respeitar quem ocupou a vaga enquanto ele estava cancelado.
-    await expect(m.agenda.updateAppointment(original.id, { status: "SCHEDULED" })).rejects.toThrow();
+    await expect(
+      m.agenda.updateAppointment(original.id, { status: "SCHEDULED" }),
+    ).rejects.toThrow();
   });
 
   it("limpa o motivo de cancelamento ao reativar", async () => {
