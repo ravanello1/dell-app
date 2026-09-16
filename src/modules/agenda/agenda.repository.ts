@@ -125,6 +125,17 @@ export interface AppointmentJoinedRow {
   }>;
 }
 
+/**
+ * Compatibilidade temporária para ambientes em que a migração 0006 ainda não
+ * foi aplicada. Só a ausência desta tabela pode usar o procedimento principal
+ * como fallback; qualquer outro erro de banco precisa continuar visível.
+ */
+function isMissingAppointmentServicesTable(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const message = error.message.toLowerCase();
+  return message.includes("appointment_services") && message.includes("no such table");
+}
+
 const appointmentBaseSelection = {
   id: appointments.id,
   startAt: appointments.startAt,
@@ -164,21 +175,27 @@ export async function findServicesForAppointments(
 ): Promise<Map<string, AppointmentServiceItemRow[]>> {
   if (appointmentIds.length === 0) return new Map();
 
-  const rows = await db
-    .select({
-      appointmentId: appointmentServices.appointmentId,
-      serviceId: services.id,
-      serviceName: services.name,
-      serviceDuration: appointmentServices.durationMin,
-      servicePriceCents: appointmentServices.priceCents,
-      serviceColor: services.color,
-      serviceCategory: services.category,
-      sortOrder: appointmentServices.sortOrder,
-    })
-    .from(appointmentServices)
-    .innerJoin(services, eq(appointmentServices.serviceId, services.id))
-    .where(inArray(appointmentServices.appointmentId, appointmentIds))
-    .orderBy(asc(appointmentServices.sortOrder), asc(appointmentServices.createdAt));
+  let rows: AppointmentServiceItemRow[];
+  try {
+    rows = await db
+      .select({
+        appointmentId: appointmentServices.appointmentId,
+        serviceId: services.id,
+        serviceName: services.name,
+        serviceDuration: appointmentServices.durationMin,
+        servicePriceCents: appointmentServices.priceCents,
+        serviceColor: services.color,
+        serviceCategory: services.category,
+        sortOrder: appointmentServices.sortOrder,
+      })
+      .from(appointmentServices)
+      .innerJoin(services, eq(appointmentServices.serviceId, services.id))
+      .where(inArray(appointmentServices.appointmentId, appointmentIds))
+      .orderBy(asc(appointmentServices.sortOrder), asc(appointmentServices.createdAt));
+  } catch (error) {
+    if (isMissingAppointmentServicesTable(error)) return new Map();
+    throw error;
+  }
 
   const map = new Map<string, AppointmentServiceItemRow[]>();
   for (const row of rows) {
