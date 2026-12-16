@@ -3,7 +3,8 @@
 Sistema de gestão do Dell Beauty Studio (Curitiba/PR). PWA em Next.js 16,
 monolito modularizado, hospedado na Vercel com banco libSQL/Turso.
 
-Leia o `README.md` para a visão geral. Este arquivo cobre o que muda a forma de
+Leia o `README.md` para a visão geral e as decisões de arquitetura, e
+`docs/OPERACAO.md` para rodar, testar e publicar. Este arquivo cobre o que muda a forma de
 escrever código aqui.
 
 ## Fronteiras que não se cruzam
