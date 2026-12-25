@@ -61,14 +61,14 @@ export default async function PublicAnamnesePage({ params }: PageProps) {
           tone="success"
           icon={<ShieldCheck className="size-6" aria-hidden />}
           title={`Recebido, ${data.clientFirstName}!`}
-          message="Sua ficha já foi enviada ao studio. Você vai confirmar e assinar junto com a profissional no dia do atendimento. Obrigada!"
+          message="Sua ficha já está com o studio, respondida e assinada. Você não precisa fazer mais nada. Se alguma resposta mudar até o dia do atendimento, avise o studio. Obrigada!"
         />
       ) : data.state === "SIGNED" ? (
         <Notice
           tone="success"
           icon={<ShieldCheck className="size-6" aria-hidden />}
           title="Ficha já finalizada"
-          message="Esta ficha já foi concluída e assinada. Não é preciso fazer mais nada."
+          message="Esta ficha já foi assinada por você e pela profissional. Não é preciso fazer mais nada."
         />
       ) : (
         <PublicAnamneseForm token={token} data={data} />

@@ -489,6 +489,18 @@ describe("sessão: o cookie prova identidade, o banco decide permissão", () => 
   });
 });
 
+/** Responde "não" a todas as perguntas do procedimento, com as exceções dadas. */
+async function fullAnswers(
+  procedure: "CILIOS" | "LASH_LIFTING" | "BROW_LAMINATION" | "HENNA",
+  overrides: Record<string, { value: boolean; detail: string }> = {},
+) {
+  const { missingAnswers } = await import("@/modules/anamnese/anamnese.answers");
+  const answers = Object.fromEntries(
+    missingAnswers(procedure, {}).map((id) => [id, { value: false, detail: "" }]),
+  );
+  return { ...answers, ...overrides };
+}
+
 describe("anamnese: rascunho vira documento e congela", () => {
   /**
    * As três regras que sustentam a ficha: só quem é do clínico acessa, ficha
@@ -529,7 +541,9 @@ describe("anamnese: rascunho vira documento e congela", () => {
     const signed = await m.anamnese.sign(
       draft.id,
       {
-        answers: { gestante: { value: true, detail: "20 semanas" } },
+        answers: await fullAnswers("LASH_LIFTING", {
+          gestante: { value: true, detail: "20 semanas" },
+        }),
         clientSignature: PNG,
         professionalSignature: PNG,
       },
@@ -538,8 +552,8 @@ describe("anamnese: rascunho vira documento e congela", () => {
 
     expect(signed.status).toBe("SIGNED");
     expect(signed.signedAt).not.toBeNull();
-    // Identidade da responsável técnica congelada no documento.
-    expect(signed.snapshot?.professional.document).toBe("61.418.546/0001-51");
+    // O documento leva o nome de quem assinou, não o da proprietária.
+    expect(signed.snapshot?.professional.name).toBe(pro.name);
     expect(signed.snapshot?.client.name).toBeTruthy();
   });
 
@@ -547,7 +561,11 @@ describe("anamnese: rascunho vira documento e congela", () => {
     const draft = await m.anamnese.createForClient(clientId, "CILIOS", owner);
     const signed = await m.anamnese.sign(
       draft.id,
-      { clientSignature: PNG, professionalSignature: PNG },
+      {
+        answers: await fullAnswers("CILIOS"),
+        clientSignature: PNG,
+        professionalSignature: PNG,
+      },
       owner,
     );
 
@@ -559,13 +577,56 @@ describe("anamnese: rascunho vira documento e congela", () => {
     ).rejects.toThrow();
     await expect(m.anamnese.discardDraft(signed.id, owner)).rejects.toThrow();
   });
+
+  it("não assina com pergunta em branco — silêncio não vira \"não\"", async () => {
+    const draft = await m.anamnese.createForClient(clientId, "BROW_LAMINATION", owner);
+    const signatures = { clientSignature: PNG, professionalSignature: PNG };
+
+    await expect(m.anamnese.sign(draft.id, signatures, owner)).rejects.toThrow(/Falta responder/);
+
+    const answers: Record<string, { value: boolean; detail: string }> =
+      await fullAnswers("BROW_LAMINATION");
+    delete answers.gestante;
+    await expect(m.anamnese.sign(draft.id, { ...signatures, answers }, owner)).rejects.toThrow(
+      "Falta responder 1 pergunta",
+    );
+    expect((await m.anamnese.getById(draft.id, owner)).status).toBe("DRAFT");
+  });
+
+  it("assina em nome de quem atendeu, e só de quem existe", async () => {
+    const other = await m.agenda.createProfessional({
+      name: "Bianca Souza",
+      color: "#c9a227",
+      phone: null,
+      active: true,
+      sortOrder: 9,
+    });
+    const draft = await m.anamnese.createForClient(clientId, "BROW_LAMINATION", owner);
+    const input = {
+      answers: await fullAnswers("BROW_LAMINATION"),
+      clientSignature: PNG,
+      professionalSignature: PNG,
+    };
+
+    await expect(
+      m.anamnese.sign(draft.id, { ...input, professionalId: "nao-existe" }, owner),
+    ).rejects.toThrow();
+
+    const signed = await m.anamnese.sign(
+      draft.id,
+      { ...input, professionalId: other.id },
+      owner,
+    );
+    expect(signed.snapshot?.professional.name).toBe("Bianca Souza");
+    await m.agenda.updateProfessional(other.id, { active: false });
+  });
 });
 
 describe("anamnese: link público (preenchimento remoto)", () => {
   /**
    * A cliente preenche por um link com token, sem login; a profissional
    * contra-assina depois. O token dá acesso a UMA ficha e só a ela, expira, e
-   * morre quando a ficha é assinada.
+   * depois da assinatura só informa que está tudo certo.
    */
   const PNG =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -585,7 +646,7 @@ describe("anamnese: link público (preenchimento remoto)", () => {
 
     // Envia respostas + assinatura dela.
     await m.anamnese.submitPublicByToken(token, {
-      answers: { gestante: { value: false, detail: "" } },
+      answers: await fullAnswers("HENNA"),
       observations: "enviado de casa",
       clientSignature: PNG,
     });
@@ -594,17 +655,106 @@ describe("anamnese: link público (preenchimento remoto)", () => {
     expect((await m.anamnese.getPublicByToken(token)).state).toBe("SUBMITTED");
     await expect(
       m.anamnese.submitPublicByToken(token, {
-        answers: {},
+        answers: await fullAnswers("HENNA"),
         clientSignature: PNG,
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("já foi enviada");
 
     // A profissional contra-assina com SÓ a assinatura dela (usa a da cliente já guardada).
     const signed = await m.anamnese.sign(draft.id, { professionalSignature: PNG }, pro);
     expect(signed.status).toBe("SIGNED");
 
-    // O link morre depois de assinada.
-    await expect(m.anamnese.getPublicByToken(token)).rejects.toThrow();
+    // Depois de assinada o link diz que está tudo certo, sem mostrar resposta.
+    const afterSigning = await m.anamnese.getPublicByToken(token);
+    expect(afterSigning.state).toBe("SIGNED");
+    expect(afterSigning.answers).toEqual({});
+    expect(afterSigning.observations).toBeNull();
+  });
+
+  it("nada do que a cliente assinou é alterado por uma tela antiga", async () => {
+    const draft = await m.anamnese.createForClient(clientId, "HENNA", owner);
+    const { token } = await m.anamnese.createPublicLink(draft.id, owner);
+    const sent = await fullAnswers("HENNA", { gestante: { value: true, detail: "12 semanas" } });
+    await m.anamnese.submitPublicByToken(token, { answers: sent, clientSignature: PNG });
+
+    // A aba do studio, aberta antes do envio, tenta salvar e assinar o que tem.
+    const stale = await fullAnswers("HENNA");
+    await expect(m.anamnese.saveDraft(draft.id, { answers: stale }, owner)).rejects.toThrow(
+      "já respondeu e assinou",
+    );
+    await expect(
+      m.anamnese.sign(draft.id, { answers: stale, professionalSignature: PNG }, owner),
+    ).rejects.toThrow("já respondeu e assinou");
+    await expect(
+      m.anamnese.sign(draft.id, { clientSignature: PNG, professionalSignature: PNG }, owner),
+    ).rejects.toThrow("já respondeu e assinou");
+
+    const kept = await m.anamnese.getById(draft.id, owner);
+    expect(kept.status).toBe("DRAFT");
+    expect(kept.answers.gestante).toEqual({ value: true, detail: "12 semanas" });
+  });
+
+  it("a gravação confere o envio da cliente na própria escrita", async () => {
+    // A corrida de verdade: a leitura viu a ficha aberta e a cliente enviou logo
+    // depois. A cláusula do UPDATE é a última barreira.
+    const repository = await import("@/modules/anamnese/anamnese.repository");
+    const draft = await m.anamnese.createForClient(clientId, "HENNA", owner);
+    const lost = await repository.updateDraft(draft.id, { answers: {} }, { submittedAt: null });
+    expect(lost).toBeUndefined();
+
+    const row = await repository.findById(draft.id);
+    const saved = await repository.updateDraft(
+      draft.id,
+      { observations: null },
+      { submittedAt: row!.clientSubmittedAt },
+    );
+    expect(saved?.id).toBe(draft.id);
+  });
+
+  it("reabrir para correção mantém as respostas e derruba a assinatura", async () => {
+    const draft = await m.anamnese.createForClient(clientId, "HENNA", owner);
+    const { token } = await m.anamnese.createPublicLink(draft.id, owner);
+
+    const reopened = await m.anamnese.reopenForCorrection(draft.id, owner);
+    expect(reopened.clientSubmittedAt).toBeNull();
+    expect(reopened.answers.gestante?.value).toBe(true);
+
+    // Sem a assinatura dela, a profissional não fecha a ficha sozinha.
+    await expect(
+      m.anamnese.sign(draft.id, { professionalSignature: PNG }, owner),
+    ).rejects.toThrow("Falta a assinatura da cliente");
+
+    // O mesmo link volta a aceitar o preenchimento.
+    expect((await m.anamnese.getPublicByToken(token)).state).toBe("FILLABLE");
+    await m.anamnese.submitPublicByToken(token, {
+      answers: await fullAnswers("HENNA"),
+      clientSignature: PNG,
+    });
+    const signed = await m.anamnese.sign(draft.id, { professionalSignature: PNG }, owner);
+    expect(signed.answers.gestante?.value).toBe(false);
+    await expect(m.anamnese.reopenForCorrection(draft.id, owner)).rejects.toThrow();
+  });
+
+  it("reenviar pelo WhatsApp mantém vivo o link que a cliente já recebeu", async () => {
+    const draft = await m.anamnese.createForClient(clientId, "HENNA", owner);
+    const first = await m.anamnese.createPublicLink(draft.id, owner);
+    const second = await m.anamnese.createPublicLink(draft.id, owner);
+    expect(second.token).toBe(first.token);
+    expect((await m.anamnese.getPublicByToken(first.token)).state).toBe("FILLABLE");
+
+    // O link é de uma ficha só: outra ficha, outro endereço.
+    const other = await m.anamnese.createForClient(clientId, "CILIOS", owner);
+    const { token } = await m.anamnese.createPublicLink(other.id, owner);
+    expect(token).not.toBe(first.token);
+  });
+
+  it("recusa envio da cliente com pergunta em branco", async () => {
+    const draft = await m.anamnese.createForClient(clientId, "HENNA", owner);
+    const { token } = await m.anamnese.createPublicLink(draft.id, owner);
+    await expect(
+      m.anamnese.submitPublicByToken(token, { answers: {}, clientSignature: PNG }),
+    ).rejects.toThrow(/Falta responder \d+ perguntas/);
+    expect((await m.anamnese.getPublicByToken(token)).state).toBe("FILLABLE");
   });
 
   it("recusa token desconhecido", async () => {
@@ -624,8 +774,11 @@ describe("anamnese: link público (preenchimento remoto)", () => {
 
     expect((await m.anamnese.getPublicByToken(token)).state).toBe("EXPIRED");
     await expect(
-      m.anamnese.submitPublicByToken(token, { answers: {}, clientSignature: PNG }),
-    ).rejects.toThrow();
+      m.anamnese.submitPublicByToken(token, {
+        answers: await fullAnswers("LASH_LIFTING"),
+        clientSignature: PNG,
+      }),
+    ).rejects.toThrow("expirou");
   });
 
   it("recepção não gera link (dado clínico)", async () => {

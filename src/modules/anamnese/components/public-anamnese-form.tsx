@@ -1,15 +1,27 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { Check, ShieldCheck, X } from "lucide-react";
-import { cn } from "@/core/utils/cn";
+import { Check, ShieldCheck } from "lucide-react";
 import { Button } from "@/ui/button";
 import { Card, CardBody, CardHeader } from "@/ui/card";
 import { Field, Textarea } from "@/ui/field";
-import { CLIENT_DECLARATION, groupsForProcedure, procedureLabels } from "../anamnese.questions";
+import {
+  initialAnswerState,
+  missingAnswers,
+  toAnswersInput,
+  type AnswerState,
+} from "../anamnese.answers";
+import {
+  clearLocalDraft,
+  readLocalDraft,
+  writeLocalDraft,
+  type LocalDraft,
+} from "../anamnese.local-draft";
+import { CLIENT_DECLARATION, procedureLabels } from "../anamnese.questions";
 import { submitPublicAnamneseAction } from "../anamnese.public.actions";
-import type { AnswersInput, PublicAnamneseDto } from "../anamnese.dto";
+import type { PublicAnamneseDto } from "../anamnese.dto";
+import { goToQuestion, QuestionGroups } from "./question-groups";
 import { SignaturePad, type SignaturePadHandle } from "./signature-pad";
 
 /**
@@ -18,62 +30,105 @@ import { SignaturePad, type SignaturePadHandle } from "./signature-pad";
  * botão de enviar. A profissional contra-assina depois, no studio.
  */
 
-type AnswerState = Record<string, { value: boolean; detail: string }>;
+const noSubscription = () => () => {};
 
-function initialAnswers(data: PublicAnamneseDto): AnswerState {
-  const state: AnswerState = {};
-  for (const group of groupsForProcedure(data.procedure)) {
-    for (const q of group.questions) {
-      const saved = data.answers[q.id];
-      state[q.id] = { value: saved?.value ?? false, detail: saved?.detail ?? "" };
-    }
-  }
-  return state;
+/**
+ * O rascunho mora no aparelho, então só existe depois que a página hidrata. A
+ * `key` remonta o formulário nesse momento, já com o que estava guardado.
+ */
+export function PublicAnamneseForm({ token, data }: { token: string; data: PublicAnamneseDto }) {
+  const hydrated = useSyncExternalStore(
+    noSubscription,
+    () => true,
+    () => false,
+  );
+  return (
+    <FillableForm
+      key={hydrated ? "aparelho" : "servidor"}
+      token={token}
+      data={data}
+      canRestore={hydrated}
+    />
+  );
 }
 
-export function PublicAnamneseForm({ token, data }: { token: string; data: PublicAnamneseDto }) {
-  const [answers, setAnswers] = useState<AnswerState>(() => initialAnswers(data));
-  const [observations, setObservations] = useState(data.observations ?? "");
-  const [signatureEmpty, setSignatureEmpty] = useState(true);
+function FillableForm({
+  token,
+  data,
+  canRestore,
+}: {
+  token: string;
+  data: PublicAnamneseDto;
+  canRestore: boolean;
+}) {
+  const [restored] = useState<LocalDraft | null>(() =>
+    canRestore
+      ? readLocalDraft(token, initialAnswerState(data.procedure, data.answers))
+      : null,
+  );
+  const [answers, setAnswers] = useState<AnswerState>(
+    () => restored?.answers ?? initialAnswerState(data.procedure, data.answers),
+  );
+  const [observations, setObservations] = useState(
+    restored?.observations ?? data.observations ?? "",
+  );
+  const [touched, setTouched] = useState(false);
+  const [unsigned, setUnsigned] = useState(true);
+  const [triedToSend, setTriedToSend] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const pad = useRef<SignaturePadHandle>(null);
 
-  const yesCount = useMemo(() => Object.values(answers).filter((a) => a.value).length, [answers]);
+  const total = Object.keys(answers).length;
+  const missing = missingAnswers(data.procedure, toAnswersInput(answers));
 
-  function setValue(id: string, value: boolean) {
-    setAnswers((prev) => ({ ...prev, [id]: { ...prev[id]!, value } }));
-  }
-  function setDetail(id: string, detail: string) {
-    setAnswers((prev) => ({ ...prev, [id]: { ...prev[id]!, detail } }));
+  // Guarda a cada mudança: trocar de app no meio não pode custar as respostas.
+  useEffect(() => {
+    if (touched && !done) writeLocalDraft(token, { answers, observations });
+  }, [token, answers, observations, touched, done]);
+
+  function handleAnswer(id: string, patch: Partial<AnswerState[string]>) {
+    setTouched(true);
+    setAnswers((prev) => ({ ...prev, [id]: { ...prev[id]!, ...patch } }));
   }
 
   async function handleSubmit() {
+    // O botão fica sempre ativo e leva até o que falta. Desabilitado, ele não
+    // explicava por que não funcionava.
+    setTriedToSend(true);
+    if (missing[0]) {
+      goToQuestion(missing[0]);
+      toast.error(
+        missing.length === 1
+          ? "Falta responder 1 pergunta."
+          : `Falta responder ${missing.length} perguntas.`,
+      );
+      return;
+    }
+
     const signature = pad.current?.toDataURL();
     if (!signature) {
+      pad.current?.scrollIntoView();
       toast.error("Falta a sua assinatura.");
       return;
     }
 
-    const payload: { answers: AnswersInput; observations: string | null; clientSignature: string } = {
-      answers: Object.fromEntries(
-        Object.entries(answers).map(([id, a]) => [id, { value: a.value, detail: a.detail.trim() }]),
-      ),
-      observations: observations.trim() || null,
-      clientSignature: signature,
-    };
-
     setSubmitting(true);
     try {
-      const result = await submitPublicAnamneseAction(token, payload);
+      const result = await submitPublicAnamneseAction(token, {
+        answers: toAnswersInput(answers),
+        observations: observations.trim() || null,
+        clientSignature: signature,
+      });
       if (result.ok) {
+        clearLocalDraft(token);
         setDone(true);
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else {
         toast.error(result.error);
       }
     } catch {
-      toast.error("Não foi possível enviar agora. Tente novamente.");
+      toast.error("Não foi possível enviar agora. Suas respostas continuam aqui: tente de novo.");
     } finally {
       setSubmitting(false);
     }
@@ -87,8 +142,8 @@ export function PublicAnamneseForm({ token, data }: { token: string; data: Publi
         </span>
         <h2 className="mt-4 text-lg font-medium text-ink-900">Ficha enviada, {data.clientFirstName}!</h2>
         <p className="mt-1.5 text-sm leading-relaxed text-ink-600">
-          Recebemos suas respostas. Você vai confirmar e assinar junto com a profissional no dia do
-          atendimento. Obrigada! 💛
+          Suas respostas e sua assinatura já estão com o studio. Você não precisa assinar mais
+          nada. Se alguma resposta mudar até o dia do atendimento, avise o studio. Obrigada! 💛
         </p>
       </div>
     );
@@ -102,39 +157,19 @@ export function PublicAnamneseForm({ token, data }: { token: string; data: Publi
           é o que mantém o seu atendimento de{" "}
           <span className="font-medium">{procedureLabels[data.procedure]}</span> seguro.
         </p>
+        {restored && (
+          <p className="mt-2 text-sm text-ink-600">
+            Recuperamos o que você já tinha respondido neste aparelho. Falta conferir e assinar.
+          </p>
+        )}
       </div>
 
-      {groupsForProcedure(data.procedure).map((group) => (
-        <Card key={group.id}>
-          <CardHeader title={group.title} />
-          <CardBody className="divide-y divide-line">
-            {group.questions.map((q) => {
-              const answer = answers[q.id]!;
-              return (
-                <div key={q.id} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
-                  <div className="flex items-start justify-between gap-3">
-                    <span className="text-sm text-ink-800">{q.label}</span>
-                    <YesNo value={answer.value} onChange={(v) => setValue(q.id, v)} />
-                  </div>
-                  {answer.value && q.wantsDetail && (
-                    <input
-                      value={answer.detail}
-                      onChange={(e) => setDetail(q.id, e.target.value)}
-                      placeholder={q.detailLabel ?? "Detalhe"}
-                      maxLength={300}
-                      className={cn(
-                        "w-full rounded-(--radius-field) border border-line-strong bg-surface-muted",
-                        "px-3 py-2 text-[16px] text-ink-900 placeholder:text-ink-400",
-                        "focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-200",
-                      )}
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </CardBody>
-        </Card>
-      ))}
+      <QuestionGroups
+        procedure={data.procedure}
+        answers={answers}
+        onChange={handleAnswer}
+        highlightMissing={triedToSend}
+      />
 
       <Card>
         <CardHeader title="Observações" description="Algo mais que a profissional deva saber?" />
@@ -142,7 +177,10 @@ export function PublicAnamneseForm({ token, data }: { token: string; data: Publi
           <Field label="Anotações">
             <Textarea
               value={observations}
-              onChange={(e) => setObservations(e.target.value)}
+              onChange={(e) => {
+                setTouched(true);
+                setObservations(e.target.value);
+              }}
               rows={3}
               maxLength={2000}
               placeholder="Opcional"
@@ -157,51 +195,23 @@ export function PublicAnamneseForm({ token, data }: { token: string; data: Publi
           <p className="rounded-(--radius-field) bg-surface-muted p-3 text-xs leading-relaxed text-ink-600">
             {CLIENT_DECLARATION}
           </p>
-          <SignaturePad ref={pad} label="Sua assinatura" onChangeEmpty={setSignatureEmpty} />
+          <SignaturePad ref={pad} label="Sua assinatura" onChangeEmpty={setUnsigned} />
         </CardBody>
       </Card>
 
       <div className="sticky bottom-3 flex items-center justify-between gap-3 rounded-(--radius-card) border border-line bg-surface/95 p-3 shadow-(--shadow-card) backdrop-blur-md">
-        <p className="text-xs text-ink-500">
-          {yesCount === 0 ? "Nada marcado como sim." : `${yesCount} marcado(s) como sim.`}
+        <p className="text-xs text-ink-600" aria-live="polite">
+          {missing.length > 0
+            ? `${total - missing.length} de ${total} respondidas`
+            : unsigned
+              ? "Tudo respondido. Falta assinar."
+              : "Tudo pronto para enviar."}
         </p>
-        <Button onClick={handleSubmit} disabled={signatureEmpty} loading={submitting}>
+        <Button onClick={handleSubmit} loading={submitting}>
           <Check className="size-4" aria-hidden />
           Enviar ficha
         </Button>
       </div>
-    </div>
-  );
-}
-
-/** Alternador Não / Sim, igual ao do formulário interno. */
-function YesNo({ value, onChange }: { value: boolean; onChange: (value: boolean) => void }) {
-  return (
-    <div className="inline-flex shrink-0 overflow-hidden rounded-(--radius-field) border border-line-strong">
-      <button
-        type="button"
-        onClick={() => onChange(false)}
-        aria-pressed={!value}
-        className={cn(
-          "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium transition-colors",
-          !value ? "bg-ink-900 text-white" : "bg-surface text-ink-500 hover:bg-surface-muted",
-        )}
-      >
-        <X className="size-3.5" aria-hidden />
-        Não
-      </button>
-      <button
-        type="button"
-        onClick={() => onChange(true)}
-        aria-pressed={value}
-        className={cn(
-          "inline-flex items-center gap-1 border-l border-line-strong px-3 py-1.5 text-sm font-medium transition-colors",
-          value ? "bg-rose-600 text-white" : "bg-surface text-ink-500 hover:bg-surface-muted",
-        )}
-      >
-        <Check className="size-3.5" aria-hidden />
-        Sim
-      </button>
     </div>
   );
 }

@@ -1,11 +1,7 @@
 import { z } from "zod";
 import { formatPhone } from "@/core/utils/phone";
-import {
-  anamneseQuestionById,
-  anamneseQuestionIds,
-  CLIENT_DECLARATION,
-  RESPONSIBLE_PROFESSIONAL,
-} from "./anamnese.questions";
+import { countAttention } from "./anamnese.answers";
+import { anamneseQuestionById, anamneseQuestionIds, CLIENT_DECLARATION } from "./anamnese.questions";
 import {
   anamneseProcedures,
   type AnamneseProcedure,
@@ -71,9 +67,10 @@ export const signAnamneseSchema = z.object({
   professionalSignature: signatureSchema,
   /** Presente no fluxo presencial; ausente quando a cliente já assinou pelo link. */
   clientSignature: signatureSchema.optional(),
-  /** Opcional: quando outra profissional assina no lugar da responsável padrão. */
+  /** Quem atendeu e está assinando. Ausente = quem está usando o app. */
   professionalId: z.string().min(1).optional(),
-  /** Últimas respostas/observações da tela, salvas junto com a assinatura. */
+  /** Últimas respostas/observações da tela, salvas junto com a assinatura. Só no
+   *  fluxo presencial: o que a cliente assinou pelo link não muda mais. */
   answers: answersSchema.optional(),
   observations: z.string().trim().max(2000).nullable().optional(),
 });
@@ -117,12 +114,10 @@ export interface AnamneseDto {
 export type AnamneseListItem = Pick<
   AnamneseDto,
   "id" | "clientId" | "procedure" | "status" | "signedAt" | "clientSubmittedAt" | "createdAt" | "updatedAt"
-> & { answeredYesCount: number };
-
-/** Quantas perguntas foram marcadas como "sim" — resumo rápido para a lista. */
-function countYes(answers: AnswersInput): number {
-  return Object.values(answers).filter((a) => a.value).length;
-}
+> & {
+  /** Quantas respostas pedem atenção — resumo rápido para a lista. */
+  attentionCount: number;
+};
 
 function parseAnswers(raw: unknown): AnswersInput {
   const parsed = answersSchema.safeParse(raw ?? {});
@@ -140,7 +135,7 @@ export function toAnamneseListItem(row: AnamneseRow): AnamneseListItem {
     clientSubmittedAt: row.clientSubmittedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    answeredYesCount: countYes(answers),
+    attentionCount: countAttention(answers),
   };
 }
 
@@ -194,33 +189,30 @@ export function toPublicAnamneseDto(
   state: PublicAnamneseState,
   clientFirstName: string,
 ): PublicAnamneseDto {
+  // As respostas só saem enquanto a cliente ainda pode preencher. Depois de
+  // enviada ou assinada, o link serve para dizer em que pé está, e mais nada.
+  const fillable = state === "FILLABLE";
   return {
     state,
     procedure: row.procedure,
     clientFirstName,
-    answers: parseAnswers(row.answers),
-    observations: row.observations,
+    answers: fillable ? parseAnswers(row.answers) : {},
+    observations: fillable ? row.observations : null,
   };
 }
 
 /** Monta o bloco que será congelado ao assinar, a partir dos dados atuais. */
-export function buildSignatureSnapshot(client: {
-  name: string;
-  phone: string;
-  birthDate: string | null;
-}): AnamneseSignatureBlock {
+export function buildSignatureSnapshot(
+  client: { name: string; phone: string; birthDate: string | null },
+  professional: AnamneseSignatureBlock["professional"],
+): AnamneseSignatureBlock {
   return {
     client: {
       name: client.name,
       phone: formatPhone(client.phone),
       birthDate: client.birthDate,
     },
-    professional: {
-      name: RESPONSIBLE_PROFESSIONAL.name,
-      document: RESPONSIBLE_PROFESSIONAL.document,
-      documentLabel: RESPONSIBLE_PROFESSIONAL.documentLabel,
-      title: RESPONSIBLE_PROFESSIONAL.title,
-    },
+    professional,
     declaration: CLIENT_DECLARATION,
   };
 }

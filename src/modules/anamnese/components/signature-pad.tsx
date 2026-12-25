@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Eraser } from "lucide-react";
+import { fitStrokes, inkLength, isSignature, type Point, type Stroke } from "../signature-geometry";
 
 /**
  * Prancheta de assinatura desenhada com o dedo (ou mouse).
@@ -11,19 +12,19 @@ import { Eraser } from "lucide-react";
  *  · `touch-action: none` impede a página de rolar enquanto a pessoa assina.
  *  · O canvas é escalado pelo devicePixelRatio, senão o traço sai borrado em
  *    tela retina.
- *  · O traço é guardado como caminho e redesenhado ao redimensionar, para a
- *    assinatura não sumir se o teclado virtual abrir e mudar o tamanho.
+ *  · O traço é guardado como caminho e redesenhado ao redimensionar. Se a área
+ *    encolher (celular girado), a assinatura encolhe junto em vez de ser cortada.
+ *  · Um toque sem querer não conta: só vale como assinatura a partir de um
+ *    comprimento mínimo de traço.
  */
 
 export interface SignaturePadHandle {
-  /** PNG em data URI, ou null se nada foi desenhado. */
+  /** PNG em data URI, ou null se ainda não há uma assinatura de verdade. */
   toDataURL: () => string | null;
   clear: () => void;
-  isEmpty: () => boolean;
+  /** Rola a página até a área de assinatura. */
+  scrollIntoView: () => void;
 }
-
-type Point = { x: number; y: number };
-type Stroke = Point[];
 
 export function SignaturePad({
   ref,
@@ -32,21 +33,24 @@ export function SignaturePad({
 }: {
   ref?: Ref<SignaturePadHandle>;
   label: string;
-  /** Avisa a tela quando passa de vazio para preenchido (e vice-versa). */
+  /** Avisa a tela quando passa a valer como assinatura (e vice-versa). */
   onChangeEmpty?: (empty: boolean) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Stroke[]>([]);
   const drawingRef = useRef(false);
-  const [empty, setEmpty] = useState(true);
+  /** Limpa, com um traço curto demais, ou assinada. */
+  const [state, setState] = useState<"blank" | "short" | "signed">("blank");
 
-  const setEmptyState = useCallback(
-    (value: boolean) => {
-      setEmpty(value);
-      onChangeEmpty?.(value);
-    },
-    [onChangeEmpty],
-  );
+  const syncState = useCallback(() => {
+    const strokes = strokesRef.current;
+    // Quem já assinou só volta atrás pelo "Limpar": depois de encolher ao girar o
+    // celular, medir de novo poderia recusar a mesma assinatura.
+    const signed = strokes.length > 0 && (state === "signed" || isSignature(strokes));
+    const next = signed ? "signed" : strokes.length > 0 ? "short" : "blank";
+    setState(next);
+    onChangeEmpty?.(next !== "signed");
+  }, [onChangeEmpty, state]);
 
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -55,9 +59,10 @@ export function SignaturePad({
 
     const ratio = window.devicePixelRatio || 1;
     const { width, height } = canvas.getBoundingClientRect();
-    if (canvas.width !== width * ratio || canvas.height !== height * ratio) {
-      canvas.width = width * ratio;
-      canvas.height = height * ratio;
+    const [pixelWidth, pixelHeight] = [Math.round(width * ratio), Math.round(height * ratio)];
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
     }
 
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -82,29 +87,39 @@ export function SignaturePad({
     }
   }, []);
 
+  // Observa a área em si, não a janela: ela também muda quando o layout muda.
   useEffect(() => {
-    redraw();
-    const onResize = () => redraw();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const observer = new ResizeObserver(() => {
+      const { width, height } = canvas.getBoundingClientRect();
+      strokesRef.current = fitStrokes(strokesRef.current, width, height);
+      redraw();
+    });
+    observer.observe(canvas);
+    return () => observer.disconnect();
   }, [redraw]);
+
+  const clear = useCallback(() => {
+    strokesRef.current = [];
+    redraw();
+    syncState();
+  }, [redraw, syncState]);
 
   useImperativeHandle(
     ref,
     () => ({
       toDataURL: () => {
         const canvas = canvasRef.current;
-        if (!canvas || strokesRef.current.length === 0) return null;
+        // O estado, e não o traço: depois de girar, a assinatura encolhida ainda vale.
+        if (!canvas || state !== "signed") return null;
         return canvas.toDataURL("image/png");
       },
-      clear: () => {
-        strokesRef.current = [];
-        redraw();
-        setEmptyState(true);
-      },
-      isEmpty: () => strokesRef.current.length === 0,
+      clear,
+      scrollIntoView: () =>
+        canvasRef.current?.scrollIntoView({ block: "center", behavior: "smooth" }),
     }),
-    [redraw, setEmptyState],
+    [clear, state],
   );
 
   function pointFrom(event: React.PointerEvent<HTMLCanvasElement>): Point {
@@ -116,7 +131,6 @@ export function SignaturePad({
     event.currentTarget.setPointerCapture(event.pointerId);
     drawingRef.current = true;
     strokesRef.current.push([pointFrom(event)]);
-    if (empty) setEmptyState(false);
     redraw();
   }
 
@@ -128,7 +142,12 @@ export function SignaturePad({
   }
 
   function handleUp() {
+    if (!drawingRef.current) return;
     drawingRef.current = false;
+    // Um toque sem querer some sozinho; um traço curto fica, com o aviso.
+    if (state !== "signed" && inkLength(strokesRef.current) === 0) strokesRef.current = [];
+    redraw();
+    syncState();
   }
 
   return (
@@ -137,12 +156,8 @@ export function SignaturePad({
         <span className="text-sm font-medium text-ink-700">{label}</span>
         <button
           type="button"
-          onClick={() => {
-            strokesRef.current = [];
-            redraw();
-            setEmptyState(true);
-          }}
-          className="inline-flex items-center gap-1 text-xs text-ink-500 transition-colors hover:text-danger"
+          onClick={clear}
+          className="inline-flex min-h-11 items-center gap-1 px-2 text-xs text-ink-600 transition-colors hover:text-danger"
         >
           <Eraser className="size-3.5" aria-hidden />
           Limpar
@@ -160,8 +175,8 @@ export function SignaturePad({
           className="h-40 w-full cursor-crosshair touch-none"
           aria-label={label}
         />
-        {empty && (
-          <span className="pointer-events-none absolute inset-x-0 bottom-6 text-center text-xs text-ink-300">
+        {state === "blank" && (
+          <span className="pointer-events-none absolute inset-x-0 bottom-6 text-center text-xs text-ink-400">
             assine no espaço acima
           </span>
         )}
@@ -171,6 +186,12 @@ export function SignaturePad({
           className="pointer-events-none absolute inset-x-6 bottom-5 border-b border-dashed border-line-strong"
         />
       </div>
+
+      {state === "short" && (
+        <p role="status" className="text-xs font-medium text-danger">
+          O traço ficou curto demais. Assine com seu nome ou rubrica.
+        </p>
+      )}
     </div>
   );
 }

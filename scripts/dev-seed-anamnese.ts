@@ -5,6 +5,7 @@ import { db } from "@/core/db";
 import { clients } from "@/modules/clients/client.schema";
 import { users } from "@/modules/auth/user.schema";
 import { anamneseForms } from "@/modules/anamnese/anamnese.schema";
+import { missingAnswers } from "@/modules/anamnese/anamnese.answers";
 import * as service from "@/modules/anamnese/anamnese.service";
 import type { SessionUser } from "@/core/auth/session";
 
@@ -108,7 +109,10 @@ async function main() {
     draft1.id,
     {
       answers: {
-        gestante: { value: false, detail: "" },
+        // Toda pergunta precisa de resposta para assinar: "não" em tudo, menos abaixo.
+        ...Object.fromEntries(
+          missingAnswers("CILIOS", {}).map((id) => [id, { value: false, detail: "" }]),
+        ),
         cil_alergia_cianoacrilato: {
           value: true,
           detail: "Vermelhidão leve há 2 anos, com outra profissional.",

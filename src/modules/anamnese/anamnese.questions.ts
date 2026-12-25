@@ -29,6 +29,24 @@ export interface AnamneseQuestion {
   detailLabel?: string;
   /** Marca perguntas cujo "sim" é sinal de risco alto (destaque na ficha). */
   critical?: boolean;
+  /** Qual resposta pede atenção. Quase sempre é o "sim"; no teste de toque é o
+   *  "não", porque o risco está em não ter feito. */
+  attentionWhen?: "sim" | "nao";
+}
+
+/**
+ * A resposta dada a esta pergunta pede atenção de quem vai atender?
+ *
+ * No teste de toque, "sim" é a resposta tranquila, a menos que a cliente tenha
+ * descrito uma reação: qualquer texto ali precisa ser lido antes do atendimento.
+ */
+export function needsAttention(
+  question: AnamneseQuestion,
+  answer: { value: boolean | null; detail: string },
+): boolean {
+  if (answer.value === null) return false;
+  if (question.attentionWhen === "nao") return !answer.value || answer.detail.trim() !== "";
+  return answer.value;
 }
 
 export interface AnamneseGroup {
@@ -302,7 +320,8 @@ const SPECIFIC_GROUPS: Record<AnamneseProcedure, AnamneseGroup[]> = {
           id: "ll_patch_test",
           label: "Fez o teste de toque 48h antes deste atendimento?",
           wantsDetail: true,
-          detailLabel: "Houve alguma reação?",
+          detailLabel: "Só se teve reação: qual?",
+          attentionWhen: "nao",
         },
       ],
     },
@@ -410,7 +429,8 @@ const SPECIFIC_GROUPS: Record<AnamneseProcedure, AnamneseGroup[]> = {
           id: "bl_patch_test",
           label: "Fez o teste de toque 48h antes deste atendimento?",
           wantsDetail: true,
-          detailLabel: "Houve alguma reação?",
+          detailLabel: "Só se teve reação: qual?",
+          attentionWhen: "nao",
         },
       ],
     },
@@ -466,8 +486,8 @@ const SPECIFIC_GROUPS: Record<AnamneseProcedure, AnamneseGroup[]> = {
           id: "hn_patch_test",
           label: "Fez o teste de toque pelo menos 48h antes deste atendimento?",
           wantsDetail: true,
-          detailLabel: "Quando fez e houve reação?",
-          critical: true,
+          detailLabel: "Só se teve reação: qual?",
+          attentionWhen: "nao",
         },
       ],
     },
@@ -509,6 +529,9 @@ const SPECIFIC_GROUPS: Record<AnamneseProcedure, AnamneseGroup[]> = {
     },
   ],
 };
+
+/** Validade do link enviado à cliente. */
+export const PUBLIC_LINK_TTL_DAYS = 7;
 
 // ── Composição e índices ──────────────────────────────────────────────────────
 

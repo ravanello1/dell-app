@@ -6,7 +6,7 @@ import { formatDateTime } from "@/core/utils/date";
 import { cn } from "@/core/utils/cn";
 import { studio } from "@/core/config/studio";
 import { Button } from "@/ui/button";
-import { groupsForProcedure, procedureLabels } from "../anamnese.questions";
+import { groupsForProcedure, needsAttention, procedureLabels } from "../anamnese.questions";
 import type { AnamneseDto } from "../anamnese.dto";
 
 /**
@@ -74,24 +74,25 @@ export function AnamneseView({ anamnese }: { anamnese: AnamneseDto }) {
               <dl className="divide-y divide-line">
                 {group.questions.map((q) => {
                   const answer = anamnese.answers[q.id];
-                  const yes = answer?.value ?? false;
+                  const attention = answer ? needsAttention(q, answer) : false;
                   return (
                     <div key={q.id} className="flex items-start justify-between gap-3 py-1.5">
                       <dt className="text-sm text-ink-800">
                         {q.label}
-                        {yes && answer?.detail && (
+                        {answer?.value && answer.detail && (
                           <span className="mt-0.5 block text-xs text-ink-500">{answer.detail}</span>
                         )}
                       </dt>
                       <dd
                         className={cn(
                           "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold",
-                          yes
+                          attention
                             ? "bg-rose-100 text-rose-700 print:bg-transparent print:text-black print:ring-1 print:ring-ink-900"
-                            : "text-ink-400",
+                            : "text-ink-600",
                         )}
                       >
-                        {yes ? "SIM" : "não"}
+                        {/* Fichas antigas podem ter pergunta em branco: isso não é um "não". */}
+                        {answer ? (answer.value ? "SIM" : "NÃO") : "sem resposta"}
                       </dd>
                     </div>
                   );

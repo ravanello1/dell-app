@@ -129,6 +129,15 @@ export async function listProfessionals(includeInactive = false): Promise<Profes
   return rows.map(toProfessionalDto);
 }
 
+/** Profissionais ativas com o login a que pertencem, para a anamnese saber em
+ *  nome de quem a ficha é assinada. Fora do DTO: a agenda não precisa do vínculo. */
+export async function listSigningProfessionals(): Promise<
+  Array<{ id: string; name: string; userId: string | null }>
+> {
+  const rows = await repository.listProfessionals(false);
+  return rows.map((row) => ({ id: row.id, name: row.name, userId: row.userId }));
+}
+
 export async function createProfessional(
   input: z.output<typeof createProfessionalSchema>,
 ): Promise<ProfessionalDto> {

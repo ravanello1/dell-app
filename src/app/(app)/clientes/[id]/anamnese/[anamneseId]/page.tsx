@@ -5,7 +5,7 @@ import { ArrowLeft } from "lucide-react";
 import { ensureSession } from "@/core/auth/guard";
 import { isAppError } from "@/core/api/errors";
 import { getClient } from "@/modules/clients/client.service";
-import { getById } from "@/modules/anamnese/anamnese.service";
+import { getById, listSigners } from "@/modules/anamnese/anamnese.service";
 import { AnamneseForm } from "@/modules/anamnese/components/anamnese-form";
 import { AnamneseView } from "@/modules/anamnese/components/anamnese-view";
 
@@ -23,9 +23,11 @@ export default async function AnamneseDetailPage({ params }: PageProps) {
 
   let client;
   let anamnese;
+  let signers;
   try {
     client = await getClient(id, session);
     anamnese = await getById(anamneseId, session, { withSignatures: true });
+    signers = await listSigners(session);
   } catch (error) {
     if (isAppError(error) && error.code === "NOT_FOUND") notFound();
     throw error;
@@ -47,7 +49,7 @@ export default async function AnamneseDetailPage({ params }: PageProps) {
       {anamnese.status === "SIGNED" ? (
         <AnamneseView anamnese={anamnese} />
       ) : (
-        <AnamneseForm anamnese={anamnese} clientName={client.name} />
+        <AnamneseForm initial={anamnese} clientName={client.name} signers={signers} />
       )}
     </>
   );

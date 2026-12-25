@@ -165,17 +165,24 @@ de privacidade: um celular emprestado ou perdido não pode mostrar fichas de
 clientes nem anotações de saúde. O custo é que, sem sinal, o app abre a página
 offline e não a agenda do dia.
 
-### Anamnese por link de uso único
+### Anamnese por link
 
 A cliente preenche a ficha de anamnese pelo próprio celular, num link enviado
-pelo studio. O token tem 256 bits aleatórios, vale 7 dias, e o banco guarda só
-o hash: um vazamento do banco não entrega nenhum link utilizável. Quando a ficha
-é enviada, a proprietária e a profissional recebem uma notificação push.
+pelo studio. O token tem 256 bits, vale 7 dias, e o banco guarda só o hash: um
+vazamento do banco não entrega nenhum link utilizável. Ele é derivado da ficha
+com o `AUTH_SECRET`, então reenviar pelo WhatsApp repete o mesmo link em vez de
+matar o que a cliente já recebeu. Quando a ficha é enviada, a proprietária e a
+profissional recebem uma notificação push.
+
+Nenhuma pergunta vem respondida: sem resposta não é "não", e o servidor recusa a
+assinatura enquanto faltar alguma. O que a cliente vai respondendo fica guardado
+só no aparelho dela, até enviar.
 
 A ficha começa como rascunho e só vale depois das duas assinaturas, da cliente e
-da profissional. Assinada, fica congelada: não pode ser editada, assinada de
-novo nem descartada. A recepção não gera links nem vê fichas, porque são dados
-clínicos.
+da profissional que atendeu. Depois que a cliente assina pelo link, ninguém edita
+as respostas dela; para corrigir, a ficha é reaberta e ela assina de novo.
+Assinada pelas duas, fica congelada: não pode ser editada, assinada de novo nem
+descartada. A recepção não gera links nem vê fichas, porque são dados clínicos.
 
 ### Marketing sem disparo automático
 

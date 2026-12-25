@@ -26,11 +26,20 @@ export function useClientAnamneses(clientId: string) {
   });
 }
 
-export function useAnamnese(id: string | undefined) {
+/**
+ * Uma ficha aberta na tela, mantida em dia com o servidor.
+ *
+ * Enquanto a cliente pode estar preenchendo pelo link, a tela confere de tempos
+ * em tempos: é assim que ela descobre o envio sem ninguém recarregar a página.
+ */
+export function useAnamnese(initial: AnamneseDto) {
   return useQuery({
-    queryKey: anamneseKeys.detail(id ?? ""),
-    queryFn: () => api.get<AnamneseDto>(`/anamnese/${id}`),
-    enabled: Boolean(id),
+    queryKey: anamneseKeys.detail(initial.id),
+    queryFn: () => api.get<AnamneseDto>(`/anamnese/${initial.id}`),
+    initialData: initial,
+    staleTime: 0,
+    refetchInterval: ({ state }) =>
+      state.data?.status === "DRAFT" && !state.data.clientSubmittedAt ? 15_000 : false,
   });
 }
 
@@ -52,6 +61,8 @@ export function useSaveAnamnese(id: string) {
       queryClient.setQueryData(anamneseKeys.detail(id), dto);
       void queryClient.invalidateQueries({ queryKey: anamneseKeys.byClient(dto.clientId) });
     },
+    // Recusada quase sempre porque a cliente enviou antes: busca o que ela mandou.
+    onError: () => void queryClient.invalidateQueries({ queryKey: anamneseKeys.detail(id) }),
   });
 }
 
@@ -70,6 +81,21 @@ export function useSignAnamnese(id: string) {
       queryClient.setQueryData(anamneseKeys.detail(id), dto);
       void queryClient.invalidateQueries({ queryKey: anamneseKeys.byClient(dto.clientId) });
     },
+    // Recusada quase sempre porque a cliente enviou antes: busca o que ela mandou.
+    onError: () => void queryClient.invalidateQueries({ queryKey: anamneseKeys.detail(id) }),
+  });
+}
+
+/** Devolve à cliente uma ficha já enviada — a assinatura dela é descartada. */
+export function useReopenAnamnese(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation<AnamneseDto, ApiError, void>({
+    mutationFn: () => api.post<AnamneseDto>(`/anamnese/${id}/reopen`, {}),
+    onSuccess: (dto) => {
+      queryClient.setQueryData(anamneseKeys.detail(id), dto);
+      void queryClient.invalidateQueries({ queryKey: anamneseKeys.byClient(dto.clientId) });
+    },
+    onError: () => void queryClient.invalidateQueries({ queryKey: anamneseKeys.detail(id) }),
   });
 }
 
