@@ -1,24 +1,35 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import Image from "next/image";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Check, MessageCircle, Save, ShieldCheck, X } from "lucide-react";
+import { Check, MessageCircle, RotateCcw, Save, ShieldCheck } from "lucide-react";
 import { ApiError } from "@/core/api/client";
-import { cn } from "@/core/utils/cn";
 import { formatDateTime } from "@/core/utils/date";
 import { Button } from "@/ui/button";
 import { Card, CardBody, CardHeader } from "@/ui/card";
-import { Field, Textarea } from "@/ui/field";
+import { Field, Select, Textarea } from "@/ui/field";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import {
-  CLIENT_DECLARATION,
-  groupsForProcedure,
-  procedureLabels,
-  RESPONSIBLE_PROFESSIONAL,
-} from "../anamnese.questions";
-import { useSaveAnamnese, useShareAnamnese, useSignAnamnese } from "../anamnese.api";
-import type { AnamneseDto, AnswersInput, SignAnamneseInput } from "../anamnese.dto";
+  countAttention,
+  initialAnswerState,
+  missingAnswers,
+  toAnswersInput,
+  type AnswerState,
+} from "../anamnese.answers";
+import {
+  useAnamnese,
+  useReopenAnamnese,
+  useSaveAnamnese,
+  useShareAnamnese,
+  useSignAnamnese,
+} from "../anamnese.api";
+import { CLIENT_DECLARATION, procedureLabels } from "../anamnese.questions";
+import type { SignerOption } from "../anamnese.signers";
+import type { AnamneseDto } from "../anamnese.dto";
+import { AnamneseView } from "./anamnese-view";
+import { goToQuestion, QuestionGroups } from "./question-groups";
 import { SignaturePad, type SignaturePadHandle } from "./signature-pad";
 
 /**
@@ -29,33 +40,69 @@ import { SignaturePad, type SignaturePadHandle } from "./signature-pad";
  * A validação de verdade é a do servidor, com o mesmo schema Zod da API.
  */
 
-type AnswerState = Record<string, { value: boolean; detail: string }>;
-
-function initialAnswers(dto: AnamneseDto): AnswerState {
-  const state: AnswerState = {};
-  for (const group of groupsForProcedure(dto.procedure)) {
-    for (const q of group.questions) {
-      const saved = dto.answers[q.id];
-      state[q.id] = { value: saved?.value ?? false, detail: saved?.detail ?? "" };
-    }
-  }
-  return state;
+interface AnamneseFormProps {
+  initial: AnamneseDto;
+  clientName: string;
+  signers: SignerOption[];
 }
 
-function toAnswersInput(state: AnswerState): AnswersInput {
-  const out: AnswersInput = {};
-  for (const [id, a] of Object.entries(state)) {
-    out[id] = { value: a.value, detail: a.detail.trim() };
-  }
-  return out;
+/**
+ * Acompanha a ficha no servidor. Quando a cliente envia pelo link, a `key` muda
+ * e a tela remonta com as respostas dela — uma aba aberta há horas não fica
+ * mostrando, nem salvando, o que valia antes.
+ */
+export function AnamneseForm({ initial, clientName, signers }: AnamneseFormProps) {
+  const { data: anamnese } = useAnamnese(initial);
+
+  if (anamnese.status === "SIGNED") return <AnamneseView anamnese={anamnese} />;
+
+  return (
+    <OpenForm
+      key={anamnese.clientSubmittedAt ?? "aberta"}
+      anamnese={anamnese}
+      clientName={clientName}
+      signers={signers}
+    />
+  );
 }
 
-export function AnamneseForm({ anamnese, clientName }: { anamnese: AnamneseDto; clientName: string }) {
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiError ? error.message : fallback;
+}
+
+/** Abre o WhatsApp. O navegador do iPhone pode barrar uma janela aberta depois
+ *  de esperar o servidor; aí o aviso traz um botão, que é um toque de verdade. */
+function openWhatsApp(url: string): void {
+  const opened = window.open(url, "_blank");
+  if (opened) {
+    opened.opener = null;
+    return;
+  }
+  toast("O link está pronto.", {
+    duration: 20_000,
+    action: { label: "Abrir WhatsApp", onClick: () => window.open(url, "_blank", "noopener") },
+  });
+}
+
+function OpenForm({
+  anamnese,
+  clientName,
+  signers,
+}: {
+  anamnese: AnamneseDto;
+  clientName: string;
+  signers: SignerOption[];
+}) {
   const router = useRouter();
-  const [answers, setAnswers] = useState<AnswerState>(() => initialAnswers(anamnese));
+  const [answers, setAnswers] = useState<AnswerState>(() =>
+    initialAnswerState(anamnese.procedure, anamnese.answers),
+  );
   const [observations, setObservations] = useState(anamnese.observations ?? "");
-  const [clientEmpty, setClientEmpty] = useState(true);
-  const [proEmpty, setProEmpty] = useState(true);
+  const [dirty, setDirty] = useState(false);
+  const [triedToSign, setTriedToSign] = useState(false);
+  const [clientUnsigned, setClientUnsigned] = useState(true);
+  const [proUnsigned, setProUnsigned] = useState(true);
+  const [signerIndex, setSignerIndex] = useState(0);
 
   const clientPad = useRef<SignaturePadHandle>(null);
   const proPad = useRef<SignaturePadHandle>(null);
@@ -63,77 +110,111 @@ export function AnamneseForm({ anamnese, clientName }: { anamnese: AnamneseDto; 
   const saveMutation = useSaveAnamnese(anamnese.id);
   const signMutation = useSignAnamnese(anamnese.id);
   const shareMutation = useShareAnamnese(anamnese.id);
+  const reopenMutation = useReopenAnamnese(anamnese.id);
 
-  // A cliente já preencheu e assinou pelo link? Então falta só a contra-assinatura.
-  const clientSigned = Boolean(anamnese.clientSubmittedAt);
+  // A cliente já preencheu e assinou pelo link? Então falta só a contra-assinatura,
+  // e o que ela respondeu aparece para conferir, não para editar.
+  const submittedAt = anamnese.clientSubmittedAt
+    ? formatDateTime(new Date(anamnese.clientSubmittedAt))
+    : null;
+  const clientSigned = submittedAt !== null;
 
-  const yesCount = useMemo(() => Object.values(answers).filter((a) => a.value).length, [answers]);
+  const signer = signers[signerIndex] ?? signers[0];
+  const answersInput = toAnswersInput(answers);
+  const missing = clientSigned ? [] : missingAnswers(anamnese.procedure, answersInput);
+  const attention = countAttention(answersInput);
+  const readyToSign = missing.length === 0 && !proUnsigned && (clientSigned || !clientUnsigned);
 
-  function setValue(id: string, value: boolean) {
-    setAnswers((prev) => ({ ...prev, [id]: { ...prev[id]!, value } }));
+  function handleAnswer(id: string, patch: Partial<AnswerState[string]>) {
+    setDirty(true);
+    setAnswers((prev) => ({ ...prev, [id]: { ...prev[id]!, ...patch } }));
   }
-  function setDetail(id: string, detail: string) {
-    setAnswers((prev) => ({ ...prev, [id]: { ...prev[id]!, detail } }));
+
+  async function saveDraft() {
+    await saveMutation.mutateAsync({
+      answers: answersInput,
+      observations: observations.trim() || null,
+    });
+    setDirty(false);
   }
 
   async function handleSaveDraft() {
     try {
-      await saveMutation.mutateAsync({
-        answers: toAnswersInput(answers),
-        observations: observations.trim() || null,
-      });
+      await saveDraft();
       toast.success("Rascunho salvo.");
-    } catch {
-      toast.error("Não foi possível salvar o rascunho.");
+    } catch (error) {
+      toast.error(errorMessage(error, "Não foi possível salvar o rascunho. Tente novamente."));
     }
   }
 
   async function handleShare() {
     try {
+      // O que já foi respondido aqui vai junto: a cliente continua de onde parou.
+      if (dirty) await saveDraft();
       const { whatsappUrl } = await shareMutation.mutateAsync();
-      // Abre o WhatsApp com o número e a mensagem já preenchidos.
-      window.open(whatsappUrl, "_blank", "noopener,noreferrer");
-    } catch {
-      toast.error("Não foi possível gerar o link. Tente novamente.");
+      openWhatsApp(whatsappUrl);
+    } catch (error) {
+      toast.error(errorMessage(error, "Não foi possível gerar o link. Tente novamente."));
+    }
+  }
+
+  async function handleReopen() {
+    try {
+      await reopenMutation.mutateAsync();
+      toast.success("Ficha reaberta. A cliente precisa assinar de novo.");
+    } catch (error) {
+      toast.error(errorMessage(error, "Não foi possível reabrir a ficha. Tente novamente."));
+    }
+  }
+
+  /** Mostra o que falta e leva até lá, em vez de um botão desabilitado e mudo. */
+  function showWhatIsMissing() {
+    setTriedToSign(true);
+    if (missing[0]) {
+      goToQuestion(missing[0]);
+      toast.error(
+        missing.length === 1
+          ? "Falta responder 1 pergunta."
+          : `Falta responder ${missing.length} perguntas.`,
+      );
+    } else if (!clientSigned && clientUnsigned) {
+      clientPad.current?.scrollIntoView();
+      toast.error("Falta a assinatura da cliente.");
+    } else {
+      proPad.current?.scrollIntoView();
+      toast.error("Falta a assinatura da profissional.");
     }
   }
 
   async function handleSign() {
     const professionalSignature = proPad.current?.toDataURL();
-    if (!professionalSignature) {
-      toast.error("Falta a assinatura da profissional.");
+    const clientSignature = clientSigned ? null : clientPad.current?.toDataURL();
+    if (!professionalSignature || (!clientSigned && !clientSignature)) {
+      showWhatIsMissing();
       return;
     }
 
-    // No fluxo presencial a assinatura da cliente vem da tela; quando ela já
-    // assinou pelo link, o servidor usa a que está guardada.
-    let clientSignature: string | undefined;
-    if (!clientSigned) {
-      clientSignature = clientPad.current?.toDataURL() ?? undefined;
-      if (!clientSignature) {
-        toast.error("Falta a assinatura da cliente.");
-        return;
-      }
-    }
-
-    const payload: SignAnamneseInput = {
-      answers: toAnswersInput(answers),
-      observations: observations.trim() || null,
-      professionalSignature,
-      ...(clientSignature && { clientSignature }),
-    };
-
     try {
-      const signed = await signMutation.mutateAsync(payload);
+      const signed = await signMutation.mutateAsync({
+        professionalSignature,
+        ...(signer?.professionalId && { professionalId: signer.professionalId }),
+        // Só no fluxo presencial. Quando a cliente assinou pelo link, vale o que
+        // está guardado, e o servidor recusa qualquer resposta enviada daqui.
+        ...(clientSignature && {
+          clientSignature,
+          answers: answersInput,
+          observations: observations.trim() || null,
+        }),
+      });
       toast.success("Anamnese assinada.");
       router.replace(`/clientes/${signed.clientId}/anamnese/${signed.id}`);
       router.refresh();
     } catch (error) {
-      const message =
-        error instanceof ApiError ? error.message : "Não foi possível assinar. Tente novamente.";
-      toast.error(message);
+      toast.error(errorMessage(error, "Não foi possível assinar. Tente novamente."));
     }
   }
+
+  const signLabel = clientSigned ? "Conferir e contra-assinar" : "Assinar e finalizar";
 
   return (
     <div className="flex flex-col gap-4">
@@ -144,7 +225,7 @@ export function AnamneseForm({ anamnese, clientName }: { anamnese: AnamneseDto; 
           <h1 className="font-display text-2xl text-ink-900">
             {procedureLabels[anamnese.procedure]}
           </h1>
-          <p className="text-sm text-ink-500">{clientName}</p>
+          <p className="text-sm text-ink-600">{clientName}</p>
         </div>
         {!clientSigned && (
           <Button
@@ -167,62 +248,62 @@ export function AnamneseForm({ anamnese, clientName }: { anamnese: AnamneseDto; 
           <div className="text-sm text-ink-700">
             <p className="font-medium text-success">A cliente preencheu e assinou pelo link.</p>
             <p className="mt-0.5">
-              Enviou em{" "}
-              {anamnese.clientSubmittedAt
-                ? formatDateTime(new Date(anamnese.clientSubmittedAt))
-                : "—"}
-              . Confira as respostas abaixo e contra-assine para finalizar.
+              Enviou em {submittedAt}. Confira as respostas abaixo e contra-assine para finalizar.
+              Se algo estiver errado, reabra a ficha: ela corrige e assina de novo.
             </p>
+            <ConfirmDialog
+              trigger={
+                <Button type="button" variant="secondary" size="sm" className="mt-3">
+                  <RotateCcw className="size-4" aria-hidden />
+                  Reabrir para correção
+                </Button>
+              }
+              title="Reabrir esta ficha?"
+              description="As respostas continuam aqui, mas a assinatura da cliente é descartada. Ela vai precisar assinar de novo, pelo mesmo link ou no studio."
+              confirmLabel="Reabrir"
+              onConfirm={handleReopen}
+            />
           </div>
         </div>
       )}
 
       {/* ── Questionário ────────────────────────────────────────────────── */}
-      {groupsForProcedure(anamnese.procedure).map((group) => (
-        <Card key={group.id}>
-          <CardHeader title={group.title} />
-          <CardBody className="divide-y divide-line">
-            {group.questions.map((q) => {
-              const answer = answers[q.id]!;
-              return (
-                <div key={q.id} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
-                  <div className="flex items-start justify-between gap-3">
-                    <span className="text-sm text-ink-800">{q.label}</span>
-                    <YesNo value={answer.value} onChange={(v) => setValue(q.id, v)} />
-                  </div>
-                  {answer.value && q.wantsDetail && (
-                    <input
-                      value={answer.detail}
-                      onChange={(e) => setDetail(q.id, e.target.value)}
-                      placeholder={q.detailLabel ?? "Detalhe"}
-                      maxLength={300}
-                      className={cn(
-                        "w-full rounded-(--radius-field) border border-line-strong bg-surface-muted",
-                        "px-3 py-2 text-[16px] text-ink-900 placeholder:text-ink-400 sm:text-sm",
-                        "focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-200",
-                      )}
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </CardBody>
-        </Card>
-      ))}
+      <QuestionGroups
+        procedure={anamnese.procedure}
+        answers={answers}
+        onChange={clientSigned ? undefined : handleAnswer}
+        highlightMissing={triedToSign}
+      />
 
       {/* ── Observações ─────────────────────────────────────────────────── */}
       <Card>
-        <CardHeader title="Observações" description="Qualquer informação relevante ao atendimento" />
+        <CardHeader
+          title="Observações"
+          description={
+            clientSigned
+              ? "O que a cliente assinou junto com as respostas"
+              : "Qualquer informação relevante ao atendimento"
+          }
+        />
         <CardBody>
-          <Field label="Anotações">
-            <Textarea
-              value={observations}
-              onChange={(e) => setObservations(e.target.value)}
-              rows={3}
-              maxLength={2000}
-              placeholder="Sensibilidades, cuidados especiais, combinados…"
-            />
-          </Field>
+          {clientSigned ? (
+            <p className="whitespace-pre-wrap text-sm text-ink-900">
+              {anamnese.observations ?? "Nenhuma observação."}
+            </p>
+          ) : (
+            <Field label="Anotações">
+              <Textarea
+                value={observations}
+                onChange={(e) => {
+                  setDirty(true);
+                  setObservations(e.target.value);
+                }}
+                rows={3}
+                maxLength={2000}
+                placeholder="Sensibilidades, cuidados especiais, combinados…"
+              />
+            </Field>
+          )}
         </CardBody>
       </Card>
 
@@ -238,102 +319,106 @@ export function AnamneseForm({ anamnese, clientName }: { anamnese: AnamneseDto; 
           </p>
 
           {clientSigned ? (
-            <div className="flex items-center gap-2 rounded-(--radius-field) border border-success/25 bg-success-soft px-3 py-2.5 text-sm text-success">
-              <ShieldCheck className="size-4 shrink-0" aria-hidden />
-              <span>
-                {clientName} assinou pelo link
-                {anamnese.clientSubmittedAt
-                  ? ` em ${formatDateTime(new Date(anamnese.clientSubmittedAt))}`
-                  : ""}
-                .
-              </span>
+            <div className="rounded-(--radius-field) border border-success/25 bg-success-soft px-3 py-2.5">
+              <p className="flex items-center gap-2 text-sm text-success">
+                <ShieldCheck className="size-4 shrink-0" aria-hidden />
+                {clientName} assinou pelo link em {submittedAt}.
+              </p>
+              {anamnese.clientSignature && (
+                // Data URI PNG gerado pelo próprio app.
+                <Image
+                  src={anamnese.clientSignature}
+                  alt={`Assinatura de ${clientName}`}
+                  width={320}
+                  height={96}
+                  unoptimized
+                  className="mt-2 max-h-24 w-auto object-contain"
+                />
+              )}
             </div>
           ) : (
             <SignaturePad
               ref={clientPad}
               label={`Assinatura da cliente — ${clientName}`}
-              onChangeEmpty={setClientEmpty}
+              onChangeEmpty={setClientUnsigned}
             />
           )}
 
-          <div>
+          <div className="flex flex-col gap-3">
+            {signers.length > 1 && (
+              <Field label="Quem atendeu e está assinando">
+                <Select
+                  value={signerIndex}
+                  onChange={(event) => setSignerIndex(Number(event.target.value))}
+                >
+                  {signers.map((option, index) => (
+                    <option key={option.professionalId ?? "login"} value={index}>
+                      {option.identity.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
             <SignaturePad
               ref={proPad}
               label="Assinatura da profissional"
-              onChangeEmpty={setProEmpty}
+              onChangeEmpty={setProUnsigned}
             />
-            <p className="mt-1.5 text-xs text-ink-500">
-              {RESPONSIBLE_PROFESSIONAL.name} · {RESPONSIBLE_PROFESSIONAL.documentLabel}{" "}
-              {RESPONSIBLE_PROFESSIONAL.document}
-            </p>
+            {signer && (
+              <p className="text-xs text-ink-600">
+                Vai para o documento: {signer.identity.name} · {signer.identity.title} ·{" "}
+                {signer.identity.documentLabel} {signer.identity.document}
+              </p>
+            )}
           </div>
         </CardBody>
       </Card>
 
       {/* ── Ações ───────────────────────────────────────────────────────── */}
       <div className="sticky bottom-16 z-10 flex flex-col-reverse gap-2 rounded-(--radius-card) border border-line bg-surface/95 p-3 shadow-(--shadow-card) backdrop-blur-md sm:bottom-4 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-center text-xs text-ink-500 sm:text-left">
-          {yesCount === 0
-            ? "Nenhum alerta marcado."
-            : `${yesCount} ${yesCount === 1 ? "item marcado" : "itens marcados"} para atenção.`}
+        <p className="text-center text-xs text-ink-600 sm:text-left">
+          {missing.length > 0 &&
+            `${Object.keys(answers).length - missing.length} de ${Object.keys(answers).length} respondidas · `}
+          {attention === 0
+            ? "Nada pede atenção."
+            : attention === 1
+              ? "1 resposta pede atenção."
+              : `${attention} respostas pedem atenção.`}
         </p>
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={handleSaveDraft}
-            loading={saveMutation.isPending}
-          >
-            <Save className="size-4" aria-hidden />
-            Salvar rascunho
-          </Button>
+          {!clientSigned && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleSaveDraft}
+              loading={saveMutation.isPending}
+            >
+              <Save className="size-4" aria-hidden />
+              Salvar rascunho
+            </Button>
+          )}
 
-          <ConfirmDialog
-            trigger={
-              <Button type="button" disabled={proEmpty || (!clientSigned && clientEmpty)}>
-                <Check className="size-4" aria-hidden />
-                {clientSigned ? "Conferir e contra-assinar" : "Assinar e finalizar"}
-              </Button>
-            }
-            title="Assinar a anamnese?"
-            description="Depois de assinada, a ficha não pode mais ser alterada. Para mudar algo, você criará uma nova anamnese."
-            confirmLabel="Assinar"
-            onConfirm={handleSign}
-          />
+          {readyToSign ? (
+            <ConfirmDialog
+              trigger={
+                <Button type="button">
+                  <Check className="size-4" aria-hidden />
+                  {signLabel}
+                </Button>
+              }
+              title="Assinar a anamnese?"
+              description="Depois de assinada, a ficha não pode mais ser alterada. Para mudar algo, você criará uma nova anamnese."
+              confirmLabel="Assinar"
+              onConfirm={handleSign}
+            />
+          ) : (
+            <Button type="button" onClick={showWhatIsMissing}>
+              <Check className="size-4" aria-hidden />
+              {signLabel}
+            </Button>
+          )}
         </div>
       </div>
-    </div>
-  );
-}
-
-/** Alternador Não / Sim. "Sim" recebe destaque porque quase sempre é o que pede atenção. */
-function YesNo({ value, onChange }: { value: boolean; onChange: (value: boolean) => void }) {
-  return (
-    <div className="inline-flex shrink-0 overflow-hidden rounded-(--radius-field) border border-line-strong">
-      <button
-        type="button"
-        onClick={() => onChange(false)}
-        aria-pressed={!value}
-        className={cn(
-          "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium transition-colors",
-          !value ? "bg-ink-900 text-white" : "bg-surface text-ink-500 hover:bg-surface-muted",
-        )}
-      >
-        <X className="size-3.5" aria-hidden />
-        Não
-      </button>
-      <button
-        type="button"
-        onClick={() => onChange(true)}
-        aria-pressed={value}
-        className={cn(
-          "inline-flex items-center gap-1 border-l border-line-strong px-3 py-1.5 text-sm font-medium transition-colors",
-          value ? "bg-rose-600 text-white" : "bg-surface text-ink-500 hover:bg-surface-muted",
-        )}
-      >
-        <Check className="size-3.5" aria-hidden />
-        Sim
-      </button>
     </div>
   );
 }

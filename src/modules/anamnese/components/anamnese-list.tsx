@@ -129,10 +129,10 @@ export function AnamneseList({
                     ) : (
                       <Badge tone="gold">Rascunho</Badge>
                     )}
-                    {item.answeredYesCount > 0 && (
+                    {item.attentionCount > 0 && (
                       <span className="inline-flex items-center gap-1 text-xs text-rose-600">
                         <TriangleAlert className="size-3.5" aria-hidden />
-                        {item.answeredYesCount} p/ atenção
+                        {item.attentionCount} p/ atenção
                       </span>
                     )}
                   </div>

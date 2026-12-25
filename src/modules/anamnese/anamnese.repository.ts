@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/core/db";
 import {
   anamneseForms,
@@ -74,16 +74,32 @@ export async function insert(values: NewAnamneseRow): Promise<AnamneseRow> {
   return row;
 }
 
-/** Atualiza só se ainda for rascunho — a cláusula protege contra corrida com a
- *  assinatura. Devolve undefined se a ficha já não era mais um rascunho. */
+/**
+ * Atualiza só se ainda for rascunho — a cláusula protege contra corrida com a
+ * assinatura. Devolve undefined se a ficha já não era mais um rascunho.
+ *
+ * `submittedAt` é o envio da cliente que quem chamou tinha lido (`null` = ainda
+ * não enviou). Se ele mudou nesse meio-tempo, nada é gravado: é o que impede uma
+ * tela aberta há tempo de escrever por cima do que a cliente acabou de assinar.
+ */
 export async function updateDraft(
   id: string,
   values: Partial<NewAnamneseRow>,
+  expected?: { submittedAt: Date | null },
 ): Promise<AnamneseRow | undefined> {
+  const filters = [eq(anamneseForms.id, id), eq(anamneseForms.status, "DRAFT")];
+  if (expected) {
+    filters.push(
+      expected.submittedAt
+        ? eq(anamneseForms.clientSubmittedAt, expected.submittedAt)
+        : isNull(anamneseForms.clientSubmittedAt),
+    );
+  }
+
   const [row] = await db
     .update(anamneseForms)
     .set(values)
-    .where(and(eq(anamneseForms.id, id), eq(anamneseForms.status, "DRAFT")))
+    .where(and(...filters))
     .returning();
   return row;
 }

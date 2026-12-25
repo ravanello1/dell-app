@@ -1,20 +1,25 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { env } from "@/core/config/env";
+import { PUBLIC_LINK_TTL_DAYS } from "./anamnese.questions";
 
 /**
  * Token do link público de anamnese.
  *
- * O token é 256 bits de aleatoriedade — impossível de adivinhar por força bruta,
- * então um hash rápido (SHA-256) basta; não precisa de bcrypt, que existe para
- * proteger segredos de baixa entropia como senhas.
+ * É derivado da ficha com HMAC-SHA256 e o segredo do servidor: 256 bits que
+ * ninguém adivinha sem o segredo, mas que o studio consegue refazer. Reenviar o
+ * link devolve sempre o MESMO endereço — com um token sorteado a cada envio, o
+ * segundo toque em "Enviar por WhatsApp" matava o link que a cliente já tinha.
  *
  * No banco guardamos só o hash. O token cru só existe na URL enviada à cliente,
  * então um vazamento do banco não entrega nenhum link utilizável.
  */
 
-/** Gera um token novo e seu hash. Devolva o token só uma vez — ele não é
- *  recuperável depois, por design. */
-export function generateAnamneseToken(): { token: string; hash: string } {
-  const token = randomBytes(32).toString("base64url");
+/** Token e hash do link de uma ficha. O prefixo separa este uso do segredo dos
+ *  demais (a sessão assina com a mesma chave). */
+export function anamneseLinkToken(formId: string): { token: string; hash: string } {
+  const token = createHmac("sha256", env.AUTH_SECRET)
+    .update(`anamnese-link:v1:${formId}`)
+    .digest("base64url");
   return { token, hash: hashAnamneseToken(token) };
 }
 
@@ -31,5 +36,5 @@ export function tokensMatch(hashA: string, hashB: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Validade padrão do link: 7 dias. */
-export const PUBLIC_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Validade padrão do link, em milissegundos. */
+export const PUBLIC_LINK_TTL_MS = PUBLIC_LINK_TTL_DAYS * 24 * 60 * 60 * 1000;
