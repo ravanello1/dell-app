@@ -18,16 +18,24 @@ export function ConfirmDialog({
   cancelLabel = "Cancelar",
   destructive = false,
   onConfirm,
+  open: controlledOpen,
+  onOpenChange,
 }: {
-  trigger: ReactNode;
+  /** Dispensável quando quem usa controla a abertura por `open`. */
+  trigger?: ReactNode;
   title: string;
   description: string;
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
   onConfirm: () => void | Promise<void>;
+  /** Para perguntar no meio de um fluxo, e não a partir de um botão próprio. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
+  const setOpen = onOpenChange ?? setInnerOpen;
   const [pending, setPending] = useState(false);
 
   async function handleConfirm() {
@@ -42,7 +50,7 @@ export function ConfirmDialog({
 
   return (
     <AlertDialog.Root open={open} onOpenChange={setOpen}>
-      <AlertDialog.Trigger asChild>{trigger}</AlertDialog.Trigger>
+      {trigger && <AlertDialog.Trigger asChild>{trigger}</AlertDialog.Trigger>}
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-50 bg-ink-900/40 backdrop-blur-[2px]" />
         <AlertDialog.Content

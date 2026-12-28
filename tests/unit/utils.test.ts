@@ -42,6 +42,21 @@ describe("dinheiro", () => {
     expect(inputToCents("abc")).toBeNull();
   });
 
+  it("ponto sozinho com três dígitos depois separa milhar, não centavos", () => {
+    expect(inputToCents("1.200")).toBe(120000);
+    expect(inputToCents("R$ 1.200")).toBe(120000);
+    expect(inputToCents("12.500")).toBe(1250000);
+    expect(inputToCents("1.234.567")).toBe(123456700);
+    expect(inputToCents("1.200,00")).toBe(120000);
+  });
+
+  it("ponto continua valendo como centavos quando é isso que foi digitado", () => {
+    expect(inputToCents("12.50")).toBe(1250);
+    expect(inputToCents("12.5")).toBe(1250);
+    expect(inputToCents("1200.00")).toBe(120000);
+    expect(inputToCents("0.50")).toBe(50);
+  });
+
   it("faz a viagem de ida e volta sem perder centavo", () => {
     for (const cents of [0, 1, 99, 100, 12345, 999999]) {
       expect(inputToCents(centsToInput(cents))).toBe(cents);

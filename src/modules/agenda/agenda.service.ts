@@ -6,6 +6,7 @@ import { formatPhone } from "@/core/utils/phone";
 import type {
   AgendaRange,
   AppointmentDto,
+  AppointmentServiceItemDto,
   ProfessionalDto,
   ServiceDto,
   createAppointmentSchema,
@@ -15,6 +16,7 @@ import type {
   updateProfessionalSchema,
   updateServiceSchema,
 } from "./agenda.dto";
+import { matchSavedServices, sameComposition } from "./agenda.composition";
 import * as repository from "./agenda.repository";
 import type { AppointmentJoinedRow } from "./agenda.repository";
 import type { ProfessionalRow } from "./professional.schema";
@@ -281,20 +283,35 @@ export async function updateAppointment(
   const professionalId = input.professionalId ?? existing.professionalId;
   const startAt = input.startAt ?? existing.startAt;
 
-  let newServicesList: ServiceDto[] | undefined;
-  const rawServiceIds =
+  const requestedServiceIds =
     input.serviceIds && input.serviceIds.length > 0
       ? input.serviceIds
       : input.serviceId
         ? [input.serviceId]
         : undefined;
 
-  if (rawServiceIds) {
+  // A tela manda os procedimentos em todo salvamento, mesmo quando só se quis
+  // concluir o atendimento. Só há composição nova se eles mudaram de fato; e, aí,
+  // os que já estavam mantêm a duração e o preço combinados na época.
+  let newServicesList: AppointmentServiceItemDto[] | undefined;
+  if (
+    requestedServiceIds &&
+    !sameComposition(
+      requestedServiceIds,
+      existing.services.map((service) => service.id),
+    )
+  ) {
     newServicesList = [];
-    for (const sId of rawServiceIds) {
-      const s = await repository.findServiceById(sId);
-      if (!s) throw new NotFoundError("Procedimento");
-      newServicesList.push(toServiceDto(s));
+    const saved = matchSavedServices(requestedServiceIds, existing.services);
+    for (const [index, serviceId] of requestedServiceIds.entries()) {
+      const kept = saved[index];
+      if (kept) {
+        newServicesList.push(kept);
+        continue;
+      }
+      const service = await repository.findServiceById(serviceId);
+      if (!service) throw new NotFoundError("Procedimento");
+      newServicesList.push(toServiceDto(service));
     }
   }
 
@@ -313,11 +330,12 @@ export async function updateAppointment(
     throw new BadRequestError("O término precisa ser depois do início.");
   }
 
+  // Compara valores, não campos enviados: concluir um atendimento que já está na
+  // agenda não disputa horário com ninguém.
   const movedOrRescheduled =
-    input.startAt !== undefined ||
-    input.endAt !== undefined ||
-    input.professionalId !== undefined ||
-    rawServiceIds !== undefined;
+    startAt.getTime() !== existing.startAt.getTime() ||
+    endAt.getTime() !== existing.endAt.getTime() ||
+    professionalId !== existing.professionalId;
 
   const nextStatus = input.status ?? existing.status;
   const willBlock = nextStatus !== "CANCELED" && nextStatus !== "NO_SHOW";

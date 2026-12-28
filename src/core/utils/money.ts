@@ -20,12 +20,20 @@ export function centsToInput(cents: number): string {
 
 /**
  * Converte o que o usuário digitou em centavos. Aceita "R$ 1.234,56", "1234,56",
- * "1234.56" e "1234" — qualquer coisa que uma pessoa realmente digitaria.
+ * "1234.56", "1.234" e "1234" — qualquer coisa que uma pessoa realmente digitaria.
  * Retorna null quando não dá para interpretar.
+ *
+ * Ponto sozinho é ambíguo: em "1.200" separa milhar, em "12.50" separa centavos.
+ * Quem decide é o tamanho do grupo — três dígitos depois do ponto são milhar,
+ * porque ninguém digita milésimo de real.
  */
 export function inputToCents(input: string): number | null {
   const cleaned = input.replace(/[^\d,.-]/g, "").trim();
   if (cleaned === "") return null;
+
+  if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(cleaned)) {
+    return Number(cleaned.replaceAll(".", "")) * 100;
+  }
 
   const lastComma = cleaned.lastIndexOf(",");
   const lastDot = cleaned.lastIndexOf(".");

@@ -267,6 +267,107 @@ describe("agenda: uma profissional não fica em dois lugares ao mesmo tempo", ()
   });
 });
 
+describe("agenda: editar um atendimento não reescreve o que foi combinado", () => {
+  const on = (day: string, time: string) => `2026-10-${day}T${time}:00.000Z`;
+
+  /** Marca com a tabela da época e só então muda duração e preço do procedimento. */
+  async function marcarEReajustar(startAt: string) {
+    const service = await m.agenda.createService(
+      m.agendaDto.createServiceSchema.parse({
+        name: "Lash Lifting",
+        durationMin: 60,
+        priceCents: 15000,
+      }),
+    );
+    const appointment = await m.agenda.createAppointment(
+      m.agendaDto.createAppointmentSchema.parse({
+        clientId,
+        serviceIds: [service.id],
+        professionalId,
+        startAt,
+        priceCents: 14000, // desconto combinado
+      }),
+      owner,
+    );
+    await m.agenda.updateService(service.id, { durationMin: 90, priceCents: 20000 });
+    return { service, appointment };
+  }
+
+  /** O que o diálogo envia ao salvar: todos os campos, mesmo os que não mudaram. */
+  function comoATelaEnvia(
+    appointment: Awaited<ReturnType<typeof m.agenda.getAppointment>>,
+    changes: Record<string, unknown>,
+  ) {
+    return m.agendaDto.updateAppointmentSchema.parse({
+      clientId: appointment.client.id,
+      serviceIds: appointment.services.map((service) => service.id),
+      professionalId: appointment.professional.id,
+      startAt: appointment.startAt,
+      status: appointment.status,
+      priceCents: appointment.priceCents,
+      notes: appointment.notes,
+      ...changes,
+    });
+  }
+
+  it("concluir mantém horário, preço e procedimentos da época", async () => {
+    const { appointment } = await marcarEReajustar(on("01", "12:00"));
+
+    const done = await m.agenda.updateAppointment(
+      appointment.id,
+      comoATelaEnvia(appointment, { status: "DONE" }),
+    );
+
+    expect(done.status).toBe("DONE");
+    expect(done.endAt).toBe(on("01", "13:00"));
+    expect(done.priceCents).toBe(14000);
+    expect(done.services).toMatchObject([{ durationMin: 60, priceCents: 15000 }]);
+  });
+
+  it("concluir não esbarra no atendimento seguinte porque o procedimento ficou mais longo", async () => {
+    const { appointment } = await marcarEReajustar(on("02", "12:00"));
+    await marcar(on("02", "13:00"));
+
+    await expect(
+      m.agenda.updateAppointment(appointment.id, comoATelaEnvia(appointment, { status: "DONE" })),
+    ).resolves.toMatchObject({ status: "DONE", endAt: on("02", "13:00") });
+  });
+
+  it("remarcar leva junto a duração combinada, e ainda respeita quem já está no horário", async () => {
+    const { appointment } = await marcarEReajustar(on("03", "12:00"));
+    await marcar(on("03", "16:00"));
+
+    const moved = await m.agenda.updateAppointment(
+      appointment.id,
+      comoATelaEnvia(appointment, { startAt: on("03", "15:00") }),
+    );
+    expect(moved.endAt).toBe(on("03", "16:00"));
+
+    await expect(
+      m.agenda.updateAppointment(
+        appointment.id,
+        comoATelaEnvia(moved, { startAt: on("03", "15:30") }),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("acrescentar um procedimento usa a tabela atual só para o novo", async () => {
+    const { service, appointment } = await marcarEReajustar(on("04", "12:00"));
+
+    const updated = await m.agenda.updateAppointment(
+      appointment.id,
+      m.agendaDto.updateAppointmentSchema.parse({ serviceIds: [service.id, serviceSobrancelhaId] }),
+    );
+
+    expect(updated.services).toMatchObject([
+      { durationMin: 60, priceCents: 15000 },
+      { durationMin: 30, priceCents: 5000 },
+    ]);
+    expect(updated.endAt).toBe(on("04", "13:30"));
+    expect(updated.priceCents).toBe(20000);
+  });
+});
+
 describe("estoque: o razão é a verdade", () => {
   let productId: string;
 

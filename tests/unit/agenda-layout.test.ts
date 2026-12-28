@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { matchSavedServices, sameComposition } from "@/modules/agenda/agenda.composition";
 import { defaultAppointmentPriceCents, layoutOverlaps } from "@/modules/agenda/agenda.presentation";
 
 /**
@@ -74,5 +75,18 @@ describe("preço na edição do atendimento", () => {
         servicesTotalCents: 23000,
       }),
     ).toBe(23000);
+  });
+});
+
+describe("composição do atendimento", () => {
+  it("só é a mesma com os mesmos procedimentos na mesma ordem", () => {
+    expect(sameComposition(["a", "b"], ["a", "b"])).toBe(true);
+    expect(sameComposition(["a", "b"], ["b", "a"])).toBe(false);
+    expect(sameComposition(["a"], ["a", "a"])).toBe(false);
+  });
+
+  it("casa um a um: repetir um procedimento não reaproveita o mesmo item antigo", () => {
+    const saved = [{ id: "a", priceCents: 100 }];
+    expect(matchSavedServices(["b", "a", "a"], saved)).toEqual([undefined, saved[0], undefined]);
   });
 });
