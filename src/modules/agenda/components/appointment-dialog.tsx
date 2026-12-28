@@ -8,6 +8,7 @@ import { ApiError } from "@/core/api/client";
 import { studio } from "@/core/config/studio";
 import {
   addMinutes,
+  formatDateTime,
   formatDuration,
   studioWallTimeToInstant,
   toDateInputValue,
@@ -16,6 +17,7 @@ import {
 import { centsToInput, formatCents, inputToCents } from "@/core/utils/money";
 import { whatsappLink } from "@/core/utils/phone";
 import { Button } from "@/ui/button";
+import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { Dialog, DialogClose, DialogContent } from "@/ui/dialog";
 import { Field, Input, Select, Textarea } from "@/ui/field";
 import { Badge } from "@/ui/badge";
@@ -27,6 +29,7 @@ import {
   useServices,
   useUpdateAppointment,
 } from "../agenda.api";
+import { matchSavedServices, sameComposition } from "../agenda.composition";
 import { buildReminderMessage } from "../agenda.messages";
 import {
   defaultAppointmentPriceCents,
@@ -100,24 +103,44 @@ export function AppointmentDialog({
   const [status, setStatus] = useState<AppointmentStatus>(appointment?.status ?? "SCHEDULED");
   const [notes, setNotes] = useState(appointment?.notes ?? "");
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
+  /** O que fazer se a pessoa confirmar: só cancelar, ou salvar tudo como cancelado. */
+  const [confirmingCancel, setConfirmingCancel] = useState<"cancel" | "save" | null>(null);
 
   const services = useMemo(() => servicesQuery.data ?? [], [servicesQuery.data]);
   const professionals = useMemo(() => professionalsQuery.data ?? [], [professionalsQuery.data]);
   const clients = clientsQuery.data?.items ?? [];
 
+  // O que já estava no atendimento aparece com a duração e o preço da época, e
+  // continua aparecendo mesmo que o procedimento tenha sido desativado depois.
   const selectedServices = useMemo(() => {
+    const saved = matchSavedServices(selectedServiceIds, appointment?.services ?? []);
     return selectedServiceIds
-      .map((id) => services.find((s) => s.id === id))
+      .map((id, index) => saved[index] ?? services.find((s) => s.id === id))
       .filter((s): s is NonNullable<typeof s> => s !== undefined);
-  }, [selectedServiceIds, services]);
+  }, [selectedServiceIds, services, appointment]);
 
+  // Sem mexer nos procedimentos, vale o tempo reservado na agenda, e não a soma.
   const totalDurationMin = useMemo(() => {
+    if (appointment && sameComposition(initialServiceIds, selectedServiceIds)) {
+      const reservedMs =
+        new Date(appointment.endAt).getTime() - new Date(appointment.startAt).getTime();
+      return Math.round(reservedMs / 60_000);
+    }
     return selectedServices.reduce((sum, s) => sum + s.durationMin, 0);
-  }, [selectedServices]);
+  }, [appointment, initialServiceIds, selectedServiceIds, selectedServices]);
 
   const totalDefaultPriceCents = useMemo(() => {
     return selectedServices.reduce((sum, s) => sum + s.priceCents, 0);
   }, [selectedServices]);
+
+  // Quem atendeu pode ter sido desativada desde então. Sem isto o campo mostraria
+  // o nome de outra pessoa num atendimento que continua sendo dela.
+  const professionalOptions = useMemo(() => {
+    const current = appointment?.professional;
+    return current && !professionals.some((p) => p.id === current.id)
+      ? [current, ...professionals]
+      : professionals;
+  }, [appointment, professionals]);
 
   // Sem profissional escolhida, assume a primeira — no caso mais comum do
   // studio só existe uma, e não faz sentido obrigar a escolha.
@@ -168,6 +191,16 @@ export function AppointmentDialog({
       return;
     }
 
+    // Cancelar pela situação solta o horário do mesmo jeito que o botão.
+    if (appointment && status === "CANCELED" && appointment.status !== "CANCELED") {
+      setConfirmingCancel("save");
+      return;
+    }
+
+    await save();
+  }
+
+  async function save() {
     const startAt = studioWallTimeToInstant(date, time).toISOString();
     const priceCents = inputToCents(price);
 
@@ -232,8 +265,10 @@ export function AppointmentDialog({
       });
       toast.success("Atendimento cancelado. O horário voltou a ficar livre.");
       onOpenChange(false);
-    } catch {
-      toast.error("Não foi possível cancelar.");
+    } catch (error) {
+      toast.error(
+        error instanceof ApiError ? error.message : "Não foi possível cancelar. Tente novamente.",
+      );
     }
   }
 
@@ -373,7 +408,7 @@ export function AppointmentDialog({
               value={effectiveProfessionalId}
               onChange={(event) => setProfessionalId(event.target.value)}
             >
-              {professionals.map((professional) => (
+              {professionalOptions.map((professional) => (
                 <option key={professional.id} value={professional.id}>
                   {professional.name}
                 </option>
@@ -478,7 +513,7 @@ export function AppointmentDialog({
                   variant="dangerGhost"
                   size="sm"
                   className="self-start"
-                  onClick={handleCancel}
+                  onClick={() => setConfirmingCancel("cancel")}
                 >
                   <Trash2 className="size-4" aria-hidden />
                   Cancelar atendimento
@@ -487,6 +522,19 @@ export function AppointmentDialog({
             </div>
           )}
         </form>
+
+        {appointment && (
+          <ConfirmDialog
+            open={confirmingCancel !== null}
+            onOpenChange={(next) => !next && setConfirmingCancel(null)}
+            title="Cancelar este atendimento?"
+            description={`${appointment.client.name}, ${formatDateTime(new Date(appointment.startAt))}. O horário volta a ficar livre e o atendimento sai da agenda.`}
+            confirmLabel="Cancelar atendimento"
+            cancelLabel="Voltar"
+            destructive
+            onConfirm={confirmingCancel === "save" ? save : handleCancel}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

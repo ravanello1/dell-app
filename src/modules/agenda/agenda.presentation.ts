@@ -1,5 +1,6 @@
 import type { BadgeTone } from "@/ui/badge";
 import { appointmentStatusLabels, type AppointmentStatus } from "./appointment.schema";
+import { sameComposition } from "./agenda.composition";
 import type { AppointmentDto } from "./agenda.dto";
 
 /**
@@ -78,11 +79,9 @@ export function defaultAppointmentPriceCents(params: {
   savedPriceCents: number;
   servicesTotalCents: number;
 }): number {
-  const sameSelection =
-    params.initialServiceIds.length === params.selectedServiceIds.length &&
-    params.initialServiceIds.every((id, index) => id === params.selectedServiceIds[index]);
-
-  return sameSelection ? params.savedPriceCents : params.servicesTotalCents;
+  return sameComposition(params.initialServiceIds, params.selectedServiceIds)
+    ? params.savedPriceCents
+    : params.servicesTotalCents;
 }
 
 /**
